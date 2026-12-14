@@ -26,6 +26,7 @@ val buildMegaSdk by tasks.registering(Exec::class) {
     val abis = providers.gradleProperty("megaSdk.abis").orElse("armeabi-v7a arm64-v8a x86 x86_64")
 
     inputs.files(scripts.file("build-native.sh"), scripts.file("setup-vcpkg.sh"))
+    inputs.dir(layout.projectDirectory.dir("vcpkg-triplets"))
     inputs.property("abis", abis)
     inputs.property("ndkVersion", ndkVersionPin)
     inputs.files(
@@ -42,6 +43,8 @@ val buildMegaSdk by tasks.registering(Exec::class) {
 
     environment("MEGA_OUTPUT_DIR", generatedRoot.get().asFile.absolutePath)
     environment("BUILD_ABIS", abis.get())
+    // SWIG's Java bindings need a JDK; use Gradle's own when JAVA_HOME isn't set (e.g. in an IDE).
+    if (System.getenv("JAVA_HOME") == null) environment("JAVA_HOME", System.getProperty("java.home"))
     doFirst { environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile.absolutePath) }
     commandLine(scripts.file("build-native.sh").asFile.absolutePath)
 }

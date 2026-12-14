@@ -32,6 +32,29 @@ git -C megasdk fetch --depth 1 origin tag v10.24.0 && git -C megasdk checkout v1
 
 Folder uploads and downloads need "All files access", which the app asks for when you first use them. Downloads go to `Download/mega-client`.
 
+## CI and releases
+
+`.github/workflows/build.yml` builds the APKs on every push and pull request. Pushing a `v*` tag also publishes them as a GitHub Release: one APK per CPU type plus a universal one, with a `SHA256SUMS` file.
+
+The SDK is built for each CPU type in a separate parallel job. Two caches keep this fast:
+
+- **The finished `libmega.so`:** keyed on the SDK commit, the build scripts, the triplets and the NDK version. When none of those change, the native jobs skip building entirely.
+- **vcpkg's packages:** when the SDK changes, a job restores the most recent package cache, and vcpkg rebuilds only the dependencies whose own hash changed. The cache is trimmed to what the build used before it is saved.
+
+Dependencies are built in release mode only (`mega-sdk/vcpkg-triplets`).
+
+Tagged releases need a signing key in the repository secrets. Android only installs an update if it's signed with the same key as the installed app, so create the key once and keep a backup:
+
+```bash
+keytool -genkeypair -v -keystore mega-client-release.jks -alias mega-client -keyalg RSA -keysize 4096 -validity 36500
+```
+
+```bash
+base64 -i mega-client-release.jks | gh secret set MEGA_CLIENT_KEYSTORE_BASE64
+```
+
+Also set `MEGA_CLIENT_KEYSTORE_PASSWORD`, `MEGA_CLIENT_KEY_ALIAS` (`mega-client` above) and `MEGA_CLIENT_KEY_PASSWORD` with `gh secret set <name>`, which prompts for the value. Builds that aren't tagged are signed with a throwaway debug key.
+
 ## Layout
 
 | Package | What it does |

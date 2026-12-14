@@ -60,6 +60,15 @@ if [[ ! -x "${strip_tool}" ]]; then
     exit 1
 fi
 
+# Release-only wrappers around the SDK's own triplets (see mega-sdk/vcpkg-triplets).
+TRIPLET_DIR="${ROOT_DIR}/mega-sdk/vcpkg-triplets"
+case "$(uname -s)/$(uname -m)" in
+    Darwin/arm64) host_triplet="arm64-osx-release" ;;
+    Darwin/x86_64) host_triplet="x64-osx-release" ;;
+    Linux/aarch64) host_triplet="arm64-linux-release" ;;
+    *) host_triplet="x64-linux-release" ;;
+esac
+
 jobs="${MEGA_BUILD_JOBS:-}"
 if [[ -z "${jobs}" ]]; then
     if command -v nproc >/dev/null 2>&1; then
@@ -82,10 +91,21 @@ for abi in ${BUILD_ABIS}; do
     native_output="${OUTPUT_DIR}/jniLibs/${abi}"
     mkdir -p "${native_output}"
 
+    case "${abi}" in
+        arm64-v8a) triplet="arm64-android-mc" ;;
+        armeabi-v7a) triplet="arm-android-mc" ;;
+        x86_64) triplet="x64-android-mc" ;;
+        x86) triplet="x86-android-mc" ;;
+        *) echo "Unsupported ABI: ${abi}" >&2; exit 1 ;;
+    esac
+
     echo "Configuring MEGA SDK for ${abi}"
     cmake -S "${SDK_DIR}" --preset mega-android \
         -B "${build_dir}" \
         -DVCPKG_ROOT="${VCPKG_ROOT}" \
+        -DVCPKG_OVERLAY_TRIPLETS="${TRIPLET_DIR}" \
+        -DVCPKG_TARGET_TRIPLET="${triplet}" \
+        -DVCPKG_HOST_TRIPLET="${host_triplet}" \
         -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
         -DANDROID_PLATFORM="${ANDROID_API_LEVEL}" \
         -DANDROID_ABI="${abi}" \

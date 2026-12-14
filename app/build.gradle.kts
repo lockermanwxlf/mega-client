@@ -5,6 +5,9 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val megaSdkAbis: List<String> = providers.gradleProperty("megaSdk.abis")
+    .getOrElse("armeabi-v7a arm64-v8a x86 x86_64").split(" ").filter(String::isNotBlank)
+
 // Read from the SDK submodule so the version shown in the app always matches what was built.
 val megaSdkVersion: String = rootProject.file("megasdk/include/mega/version.h").readText().let { header ->
     listOf("MAJOR", "MINOR", "MICRO").joinToString(".") { part ->
@@ -20,15 +23,42 @@ android {
         applicationId = "dev.megaclient"
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        // CI passes these from the release tag; local builds use the defaults.
+        versionCode = providers.gradleProperty("appVersionCode").map(String::toInt).getOrElse(1)
+        versionName = providers.gradleProperty("appVersionName").getOrElse("0.1.0")
         buildConfigField("String", "MEGA_SDK_VERSION", "\"$megaSdkVersion\"")
+    }
+
+    // Release signing comes from the environment (the CI workflow decodes it from secrets).
+    // Without it, release builds are signed with the debug key, which is fine locally but
+    // can't be used to publish: Android refuses updates signed with a different key.
+    val keystore = providers.environmentVariable("MEGA_CLIENT_KEYSTORE").orNull
+    signingConfigs {
+        if (keystore != null) {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = providers.environmentVariable("MEGA_CLIENT_KEYSTORE_PASSWORD").get()
+                keyAlias = providers.environmentVariable("MEGA_CLIENT_KEY_ALIAS").get()
+                keyPassword = providers.environmentVariable("MEGA_CLIENT_KEY_PASSWORD").get()
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
+    }
+
+    // One APK per CPU type (about a quarter of the size each), plus a universal one.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            // Same ABIs as the SDK build, so no APK is made without libmega.so.
+            include(*megaSdkAbis.toTypedArray())
+            isUniversalApk = true
         }
     }
 

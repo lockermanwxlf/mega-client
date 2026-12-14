@@ -5,5 +5,8 @@
         <activity
             android:name=".debug.SelfTestActivity"
             android:exported="true" />
+        <activity
+            android:name=".debug.DevAccountActivity"
+            android:exported="true" />
     </application>
 </manifest>

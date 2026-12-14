@@ -85,6 +85,28 @@ mkdir -p \
     "${OUTPUT_DIR}/resources/META-INF"
 cp "${SDK_DIR}/LICENSE" "${OUTPUT_DIR}/resources/META-INF/LICENSE-mega-sdk"
 
+# Our fixes to the SDK (mega-sdk/patches/*.patch) are applied to the submodule for the build
+# only and taken out again on exit, so the submodule stays at its upstream commit.
+PATCH_DIR="${ROOT_DIR}/mega-sdk/patches"
+applied_patches=()
+revert_patches() {
+    local patch
+    for patch in ${applied_patches[@]+"${applied_patches[@]}"}; do
+        git -C "${SDK_DIR}" apply --reverse "${patch}" || echo "Could not take out ${patch}" >&2
+    done
+}
+trap revert_patches EXIT
+for patch in "${PATCH_DIR}"/*.patch; do
+    [[ -f "${patch}" ]] || continue
+    if git -C "${SDK_DIR}" apply --reverse --check "${patch}" 2>/dev/null; then
+        echo "Already applied (an earlier build was interrupted): $(basename "${patch}")"
+    else
+        git -C "${SDK_DIR}" apply "${patch}"
+        echo "Applied $(basename "${patch}")"
+    fi
+    applied_patches+=("${patch}")
+done
+
 first_abi=true
 for abi in ${BUILD_ABIS}; do
     build_dir="${NATIVE_BUILD_ROOT}/${abi}"
@@ -109,7 +131,7 @@ for abi in ${BUILD_ABIS}; do
     fi
 
     echo "Configuring MEGA SDK for ${abi}"
-    cmake "${fresh[@]}" -S "${SDK_DIR}" --preset mega-android \
+    cmake ${fresh[@]+"${fresh[@]}"} -S "${SDK_DIR}" --preset mega-android \
         -B "${build_dir}" \
         -DVCPKG_ROOT="${VCPKG_ROOT}" \
         -DVCPKG_OVERLAY_TRIPLETS="${TRIPLET_DIR}" \

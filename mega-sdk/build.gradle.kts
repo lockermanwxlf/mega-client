@@ -27,6 +27,7 @@ val buildMegaSdk by tasks.registering(Exec::class) {
 
     inputs.files(scripts.file("build-native.sh"), scripts.file("setup-vcpkg.sh"))
     inputs.dir(layout.projectDirectory.dir("vcpkg-triplets"))
+    inputs.dir(layout.projectDirectory.dir("patches"))
     inputs.property("abis", abis)
     inputs.property("ndkVersion", ndkVersionPin)
     inputs.files(

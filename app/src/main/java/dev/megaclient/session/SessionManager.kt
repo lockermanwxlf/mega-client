@@ -71,7 +71,11 @@ class SessionManager(
         connectJob = scope.launch {
             _state.value = SessionState.Connecting("Signing in", null)
             try {
-                sdk.call { fastLogin(session, it) }
+                if (prefs.getBoolean(KEY_EPHEMERAL, false)) {
+                    sdk.call { resumeCreateAccountEphemeralPlusPlus(session, it) }
+                } else {
+                    sdk.call { fastLogin(session, it) }
+                }
                 loadNodes()
             } catch (e: SdkException) {
                 Log.w(TAG, "Session resume failed", e)
@@ -120,6 +124,21 @@ class SessionManager(
         return LoginResult.Success
     }
 
+    /**
+     * Debug builds only (see DevAccountActivity): signs in to a throwaway anonymous ephemeral++
+     * account, resuming [existing] if given or creating a new one. Returns its session id.
+     */
+    suspend fun signInEphemeral(existing: String?): String {
+        val session = if (existing != null) {
+            sdk.request(start = { resumeCreateAccountEphemeralPlusPlus(existing, it) }) { it.sessionKey } ?: existing
+        } else {
+            sdk.request(start = { createEphemeralAccountPlusPlus("mega-client", "dev", it) }) { it.sessionKey }
+        }
+        prefs.edit().putString(KEY_SESSION, session).putBoolean(KEY_EPHEMERAL, true).apply()
+        loadNodes()
+        return session
+    }
+
     private suspend fun loadNodes() {
         _state.value = SessionState.Connecting("Loading your files", null)
         sdk.request(
@@ -148,7 +167,7 @@ class SessionManager(
     }
 
     private fun clearLocalState() {
-        prefs.edit().remove(KEY_SESSION).apply()
+        prefs.edit().remove(KEY_SESSION).remove(KEY_EPHEMERAL).apply()
         snapshots.clear()
         snapshots.rootHandle = null
         _rootHandle.value = null
@@ -158,5 +177,6 @@ class SessionManager(
     private companion object {
         const val TAG = "SessionManager"
         const val KEY_SESSION = "session"
+        const val KEY_EPHEMERAL = "ephemeral"
     }
 }

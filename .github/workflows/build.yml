@@ -48,7 +48,7 @@ jobs:
         id: key
         run: |
           sdk_commit="$(git -C megasdk rev-parse HEAD)"
-          echo "native=native-${{ matrix.abi }}-ndk${NDK_VERSION}-${sdk_commit}-${{ hashFiles('scripts/build-native.sh', 'scripts/setup-vcpkg.sh', 'mega-sdk/vcpkg-triplets/**') }}" >> "$GITHUB_OUTPUT"
+          echo "native=native-${{ matrix.abi }}-ndk${NDK_VERSION}-${sdk_commit}-${{ hashFiles('scripts/build-native.sh', 'scripts/setup-vcpkg.sh', 'mega-sdk/vcpkg-triplets/**', 'mega-sdk/patches/**') }}" >> "$GITHUB_OUTPUT"
           # Layer 2: vcpkg's packages. vcpkg checks each package's own hash, so restoring an
           # older cache is safe and reuses every dependency that didn't change.
           echo "vcpkg=vcpkg-${{ matrix.abi }}-ndk${NDK_VERSION}-${{ hashFiles('megasdk/vcpkg.json', 'megasdk/cmake/vcpkg_overlay_ports/**', 'megasdk/cmake/vcpkg_overlay_triplets/**', 'mega-sdk/vcpkg-triplets/**') }}" >> "$GITHUB_OUTPUT"

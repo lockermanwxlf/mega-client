@@ -1,0 +1,660 @@
+package dev.megaclient.transfers
+
+import android.content.Context
+import android.util.Log
+import dev.megaclient.sdk.SdkException
+import dev.megaclient.sdk.SdkGateway
+import dev.megaclient.session.SessionManager
+import dev.megaclient.session.SessionState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import nz.mega.sdk.MegaApiJava
+import nz.mega.sdk.MegaCancelToken
+import nz.mega.sdk.MegaError
+import nz.mega.sdk.MegaNode
+import nz.mega.sdk.MegaSearchFilter
+import nz.mega.sdk.MegaSearchPage
+import nz.mega.sdk.MegaTransfer
+import nz.mega.sdk.MegaTransferListenerInterface
+import nz.mega.sdk.MegaUploadOptions
+import java.io.BufferedReader
+import java.io.File
+import java.nio.file.Files
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+data class BatchView(
+    val id: String,
+    val kind: BatchKind,
+    val title: String,
+    val phase: BatchPhase,
+    val detail: String?,
+    val totalFiles: Long,
+    val doneFiles: Long,
+    val failedFiles: Long,
+    val totalBytes: Long,
+    val doneBytes: Long,
+    val bytesPerSecond: Long,
+    val error: String?,
+)
+
+data class LiveTransferView(
+    val tag: Int,
+    val name: String,
+    val isUpload: Boolean,
+    val transferred: Long,
+    val total: Long,
+    val bytesPerSecond: Long,
+)
+
+data class TransfersSnapshot(
+    val batches: List<BatchView> = emptyList(),
+    val live: List<LiveTransferView> = emptyList(),
+    val paused: Boolean = false,
+) {
+    val activeBatches: Int get() = batches.count { !it.phase.isFinished }
+}
+
+/**
+ * Runs large transfers without ever giving the SDK one huge folder transfer.
+ *
+ * The SDK's folder and batch transfers enqueue every file in one pass while holding the SDK's
+ * global lock (and fire a callback per file as they go), which blocks every other SDK call:
+ * browsing, thumbnails, streaming. Instead this engine:
+ *
+ * 1. Walks the source tree itself and writes a plan file (one line per file). For uploads it
+ *    creates the remote folders level by level, many requests at a time.
+ * 2. Hands files to the SDK one by one with per-file startUpload/startDownload, keeping at most
+ *    [MAX_IN_FLIGHT] unfinished per process. Per-file transfers go through the SDK's main
+ *    queue, which releases the lock every 100 items or 100 ms, and the window bounds both the
+ *    SDK's queue and the callback volume.
+ * 3. Tags each SDK transfer with the batch id in appData, so batches survive restarts: the SDK
+ *    resumes its own queued transfers, and the engine continues the plan from its cursor.
+ *
+ * SDK callbacks only update atomic counters and a map; the UI samples [snapshot] a few times a
+ * second.
+ */
+class TransferEngine(
+    private val context: Context,
+    private val sdk: SdkGateway,
+    private val session: SessionManager,
+    private val scope: CoroutineScope,
+) {
+    private val store = BatchStore(File(context.filesDir, "transfers"))
+    private val active = ConcurrentHashMap<String, ActiveBatch>()
+    private val finished = ArrayList<BatchRecord>()
+    private val live = ConcurrentHashMap<Int, LiveTransfer>()
+    private val pumpSignal = Channel<Unit>(Channel.CONFLATED)
+    private val pumpMutex = Mutex()
+    private val folderCreation = Semaphore(FOLDER_CREATE_CONCURRENCY)
+
+    @Volatile
+    private var dirty = true
+
+    @Volatile
+    private var ready = false
+
+    @Volatile
+    private var paused = false
+
+    private var lastPersist = 0L
+
+    private val _snapshot = MutableStateFlow(TransfersSnapshot())
+    val snapshot: StateFlow<TransfersSnapshot> = _snapshot.asStateFlow()
+
+    private class ActiveBatch(record: BatchRecord) {
+        @Volatile
+        var record: BatchRecord = record
+        val appData = APP_DATA_PREFIX + record.id
+        val token: MegaCancelToken = MegaCancelToken.createInstance()
+        val inFlight = AtomicInteger(0)
+        val completed = AtomicLong(record.completedFiles)
+        val failed = AtomicLong(record.failedFiles)
+        val completedBytes = AtomicLong(record.completedBytes)
+
+        @Volatile
+        var lastEventAt = System.currentTimeMillis()
+
+        @Volatile
+        var detail: String? = null
+
+        @Volatile
+        var cancelled = false
+
+        /** Set once preparation has been launched in this process, so it never runs twice. */
+        val preparing = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        var reader: BufferedReader? = null
+
+        fun withCounters(): BatchRecord = record.copy(
+            completedFiles = completed.get(),
+            failedFiles = failed.get(),
+            completedBytes = completedBytes.get(),
+        )
+    }
+
+    private data class LiveTransfer(
+        val batchId: String,
+        val name: String,
+        val isUpload: Boolean,
+        val transferred: Long,
+        val total: Long,
+        val bytesPerSecond: Long,
+    )
+
+    // Runs on the SDK thread. Must stay cheap: no SDK calls, no I/O, no allocation-heavy work.
+    private val listener = object : MegaTransferListenerInterface {
+        override fun onTransferStart(api: MegaApiJava, transfer: MegaTransfer) = track(transfer)
+
+        override fun onTransferUpdate(api: MegaApiJava, transfer: MegaTransfer) = track(transfer)
+
+        override fun onTransferFinish(api: MegaApiJava, transfer: MegaTransfer, e: MegaError) {
+            live.remove(transfer.tag)
+            val batch = batchOf(transfer) ?: return
+            batch.lastEventAt = System.currentTimeMillis()
+            batch.inFlight.updateAndGet { (it - 1).coerceAtLeast(0) }
+            if (e.errorCode == MegaError.API_OK) {
+                batch.completed.incrementAndGet()
+                batch.completedBytes.addAndGet(transfer.totalBytes)
+            } else if (!batch.cancelled) {
+                batch.failed.incrementAndGet()
+                Log.w(TAG, "Transfer failed: ${transfer.fileName}: ${e.errorString} (${e.errorCode})")
+            }
+            dirty = true
+            pumpSignal.trySend(Unit)
+        }
+
+        override fun onTransferTemporaryError(api: MegaApiJava, transfer: MegaTransfer, e: MegaError) = Unit
+
+        override fun onTransferData(api: MegaApiJava, transfer: MegaTransfer, buffer: ByteArray) = true
+
+        override fun onFolderTransferUpdate(
+            api: MegaApiJava,
+            transfer: MegaTransfer,
+            stage: Int,
+            folderCount: Long,
+            createdFolderCount: Long,
+            fileCount: Long,
+            currentFolder: String?,
+            currentFileLeafName: String?,
+        ) = Unit
+
+        private fun track(transfer: MegaTransfer) {
+            val batch = batchOf(transfer) ?: return
+            batch.lastEventAt = System.currentTimeMillis()
+            live[transfer.tag] = LiveTransfer(
+                batchId = batch.record.id,
+                name = transfer.fileName ?: "",
+                isUpload = transfer.type == MegaTransfer.TYPE_UPLOAD,
+                transferred = transfer.transferredBytes,
+                total = transfer.totalBytes,
+                bytesPerSecond = transfer.speed,
+            )
+            dirty = true
+        }
+    }
+
+    init {
+        // Register persisted batches before the SDK resumes its queue, so resumed transfers are
+        // attributed to them. In-flight counts are reconciled once the session is ready.
+        for (record in store.loadAll()) {
+            if (record.phase.isFinished) finished += record else active[record.id] = ActiveBatch(record)
+        }
+        sdk.addTransferListener(listener)
+
+        scope.launch {
+            session.state.collect { state ->
+                val nowReady = state == SessionState.Ready
+                if (nowReady && !ready) onSessionReady()
+                ready = nowReady
+            }
+        }
+        scope.launch { pumpLoop() }
+        scope.launch { publishLoop() }
+    }
+
+    fun upload(localPaths: List<String>, parentHandle: Long, temporarySources: Boolean = false): String {
+        val title = when (localPaths.size) {
+            1 -> File(localPaths[0]).name
+            else -> "${localPaths.size} items"
+        }
+        return start(
+            BatchRecord(
+                id = UUID.randomUUID().toString(),
+                kind = BatchKind.UPLOAD,
+                title = title,
+                sources = localPaths,
+                target = parentHandle.toString(),
+                temporarySources = temporarySources,
+            ),
+        )
+    }
+
+    fun download(handles: List<Long>, localDir: String, title: String): String = start(
+        BatchRecord(
+            id = UUID.randomUUID().toString(),
+            kind = BatchKind.DOWNLOAD,
+            title = title,
+            sources = handles.map { it.toString() },
+            target = localDir,
+        ),
+    )
+
+    private fun start(record: BatchRecord): String {
+        store.save(record)
+        val batch = ActiveBatch(record)
+        active[record.id] = batch
+        dirty = true
+        scope.launch { prepare(batch) }
+        TransferService.start(context)
+        return record.id
+    }
+
+    suspend fun cancel(id: String) {
+        val batch = active[id] ?: return
+        batch.cancelled = true
+        batch.token.cancel()
+        // Transfers resumed after a restart are not tied to this process's cancel token.
+        runCatching {
+            sdk.read {
+                transfers.orEmpty().filter { it.appData == batch.appData }.forEach { cancelTransferByTag(it.tag) }
+            }
+        }
+        pumpMutex.withLock { finish(batch, BatchPhase.CANCELLED, null) }
+    }
+
+    suspend fun setPaused(pause: Boolean) {
+        sdk.call { pauseTransfers(pause, it) }
+        paused = pause
+        dirty = true
+    }
+
+    fun clearFinished() {
+        synchronized(finished) {
+            finished.forEach { store.delete(it.id) }
+            finished.clear()
+        }
+        dirty = true
+    }
+
+    /** Called on sign-out: cancels everything and forgets all batches. */
+    suspend fun clearAll() {
+        active.values.toList().forEach { runCatching { cancel(it.record.id) } }
+        synchronized(finished) { finished.clear() }
+        active.clear()
+        live.clear()
+        store.clear()
+        dirty = true
+    }
+
+    private suspend fun onSessionReady() {
+        paused = runCatching {
+            sdk.read { areTransfersPaused(MegaTransfer.TYPE_DOWNLOAD) && areTransfersPaused(MegaTransfer.TYPE_UPLOAD) }
+        }.getOrDefault(false)
+        for (batch in active.values.toList()) {
+            when (batch.record.phase) {
+                BatchPhase.PREPARING -> scope.launch { prepare(batch) }
+                BatchPhase.TRANSFERRING -> reconcile(batch)
+                else -> Unit
+            }
+        }
+        if (active.isNotEmpty()) TransferService.start(context)
+        pumpSignal.trySend(Unit)
+    }
+
+    /**
+     * Recomputes the in-flight count from the SDK's own queue (bounded by the window, so cheap),
+     * then derives completions from the cursor. Fixes drift from callbacks missed across restarts.
+     */
+    private suspend fun reconcile(batch: ActiveBatch) {
+        val queued = runCatching {
+            sdk.read { transfers.orEmpty().count { it.appData == batch.appData && !it.isFinished } }
+        }.getOrNull() ?: return
+        batch.inFlight.set(queued)
+        val done = (batch.record.cursor - queued - batch.failed.get()).coerceAtLeast(0)
+        batch.completed.set(done)
+        batch.lastEventAt = System.currentTimeMillis()
+        dirty = true
+    }
+
+    // ---- Preparation ------------------------------------------------------------------------
+
+    private suspend fun prepare(batch: ActiveBatch) {
+        if (!batch.preparing.compareAndSet(false, true)) return
+        session.awaitReady()
+        if (batch.cancelled) return
+        try {
+            when (batch.record.kind) {
+                BatchKind.UPLOAD -> prepareUpload(batch)
+                BatchKind.DOWNLOAD -> prepareDownload(batch)
+            }
+            if (batch.cancelled) return
+            batch.detail = null
+            batch.record = batch.record.copy(phase = BatchPhase.TRANSFERRING, cursor = 0)
+            store.save(batch.withCounters())
+            dirty = true
+            pumpSignal.trySend(Unit)
+        } catch (e: Exception) {
+            if (batch.cancelled) return
+            Log.e(TAG, "Preparing ${batch.record.title} failed", e)
+            pumpMutex.withLock { finish(batch, BatchPhase.FAILED, e.message ?: e.javaClass.simpleName) }
+        }
+    }
+
+    private class PlanWriter(file: File, private val store: BatchStore) {
+        private val out = file.bufferedWriter()
+        var files = 0L
+        var bytes = 0L
+
+        fun add(entry: PlanEntry) {
+            out.write(store.json.encodeToString(PlanEntry.serializer(), entry))
+            out.newLine()
+            files++
+            bytes += entry.size
+        }
+
+        fun close() = out.close()
+    }
+
+    private suspend fun prepareUpload(batch: ActiveBatch) = withContext(Dispatchers.IO) {
+        val record = batch.record
+        val rootParent = record.target.toLong()
+        val plan = PlanWriter(store.planFile(record.id), store)
+        try {
+            var pendingDirs = ArrayList<Pair<File, Long>>()
+            for (path in record.sources) {
+                val file = File(path)
+                when {
+                    file.isDirectory -> pendingDirs += file to rootParent
+                    file.isFile -> plan.add(PlanEntry(file.path, rootParent.toString(), file.length(), record.temporarySources))
+                }
+            }
+            // One directory level per round: create that level's remote folders concurrently
+            // (the SDK batches queued requests into few server round trips), then list them.
+            while (pendingDirs.isNotEmpty()) {
+                ensureActive()
+                if (batch.cancelled) return@withContext
+                batch.detail = "Creating ${pendingDirs.size} folders · ${plan.files} files found"
+                dirty = true
+                val created = createRemoteFolders(pendingDirs)
+                val next = ArrayList<Pair<File, Long>>()
+                for ((dir, handle) in created) {
+                    val children = dir.listFiles() ?: continue
+                    children.sortBy { it.name }
+                    for (child in children) {
+                        if (Files.isSymbolicLink(child.toPath())) continue
+                        when {
+                            child.isDirectory -> next += child to handle
+                            child.isFile -> plan.add(PlanEntry(child.path, handle.toString(), child.length()))
+                        }
+                    }
+                }
+                pendingDirs = next
+            }
+        } finally {
+            plan.close()
+        }
+        batch.record = batch.record.copy(totalFiles = plan.files, totalBytes = plan.bytes)
+    }
+
+    private suspend fun createRemoteFolders(dirs: List<Pair<File, Long>>): List<Pair<File, Long>> = coroutineScope {
+        val parents = sdk.read { dirs.map { it.second }.distinct().associateWith { getNodeByHandle(it) } }
+        dirs.map { (dir, parentHandle) ->
+            async {
+                folderCreation.withPermit {
+                    val parent = parents[parentHandle] ?: throw IllegalStateException("Remote folder is gone")
+                    dir to ensureRemoteFolder(parent, dir.name)
+                }
+            }
+        }.awaitAll()
+    }
+
+    /** Reuses an existing folder with the same name, so re-running a batch merges instead of duplicating. */
+    private suspend fun ensureRemoteFolder(parent: MegaNode, name: String): Long {
+        val existing = sdk.read { getChildNode(parent, name)?.takeIf { it.isFolder }?.handle }
+        if (existing != null) return existing
+        return sdk.request(start = { createFolder(name, parent, it) }) { it.nodeHandle }
+    }
+
+    private suspend fun prepareDownload(batch: ActiveBatch) = withContext(Dispatchers.IO) {
+        val record = batch.record
+        val rootDir = File(record.target).apply { mkdirs() }
+        val plan = PlanWriter(store.planFile(record.id), store)
+        try {
+            val folders = ArrayDeque<Pair<Long, File>>()
+            for (source in record.sources) {
+                val node = sdk.read { getNodeByHandle(source.toLong()) } ?: continue
+                if (node.isFolder) {
+                    folders += node.handle to File(rootDir, safeName(node.name))
+                } else {
+                    plan.add(PlanEntry(node.handle.toString(), rootDir.path, node.size))
+                }
+            }
+            while (folders.isNotEmpty()) {
+                ensureActive()
+                if (batch.cancelled) return@withContext
+                val (handle, localDir) = folders.removeFirst()
+                localDir.mkdirs()
+                var offset = 0L
+                while (true) {
+                    val page = sdk.read {
+                        val filter = MegaSearchFilter.createInstance().apply { byLocationHandle(handle) }
+                        getChildren(filter, MegaApiJava.ORDER_DEFAULT_ASC, null, MegaSearchPage.createInstance(offset, LIST_PAGE))
+                    }
+                    for (child in page) {
+                        if (child.isFolder) {
+                            folders += child.handle to File(localDir, safeName(child.name))
+                        } else {
+                            plan.add(PlanEntry(child.handle.toString(), localDir.path, child.size))
+                        }
+                    }
+                    if (page.size < LIST_PAGE) break
+                    offset += LIST_PAGE
+                }
+                batch.detail = "Scanning · ${plan.files} files found"
+                dirty = true
+            }
+        } finally {
+            plan.close()
+        }
+        batch.record = batch.record.copy(totalFiles = plan.files, totalBytes = plan.bytes)
+    }
+
+    // ---- Feeding the SDK --------------------------------------------------------------------
+
+    private suspend fun pumpLoop() {
+        while (true) {
+            withTimeoutOrNull(PUMP_INTERVAL_MS) { pumpSignal.receive() }
+            runCatching { pumpMutex.withLock { pumpOnce() } }
+                .onFailure { Log.e(TAG, "Transfer pump failed", it) }
+        }
+    }
+
+    private suspend fun pumpOnce() {
+        if (!ready) return
+        val now = System.currentTimeMillis()
+        val transferring = active.values.filter { it.record.phase == BatchPhase.TRANSFERRING && !it.cancelled }
+
+        var budget = MAX_IN_FLIGHT - active.values.sumOf { it.inFlight.get() }
+        for (batch in transferring) {
+            if (budget <= 0) break
+            budget -= submit(batch, minOf(budget, CHUNK))
+        }
+
+        for (batch in transferring) {
+            val record = batch.record
+            if (record.cursor < record.totalFiles) continue
+            if (batch.inFlight.get() > 0 && now - batch.lastEventAt > STALL_RECONCILE_MS) reconcile(batch)
+            if (batch.inFlight.get() == 0) {
+                val failed = batch.failed.get()
+                val phase = if (failed > 0 && batch.completed.get() == 0L) BatchPhase.FAILED else BatchPhase.DONE
+                finish(batch, phase, if (failed > 0) "$failed files failed" else null)
+            }
+        }
+
+        if (now - lastPersist > PERSIST_INTERVAL_MS) {
+            lastPersist = now
+            withContext(Dispatchers.IO) { active.values.forEach { store.save(it.withCounters()) } }
+        }
+    }
+
+    /** Hands up to [max] plan entries to the SDK. Returns how many were handed over. */
+    private suspend fun submit(batch: ActiveBatch, max: Int): Int = withContext(Dispatchers.IO) {
+        val reader = batch.reader ?: store.planFile(batch.record.id).bufferedReader().also { reader ->
+            repeat(batch.record.cursor.toInt()) { reader.readLine() }
+            batch.reader = reader
+        }
+        val entries = ArrayList<PlanEntry>(max)
+        while (entries.size < max) {
+            val line = reader.readLine() ?: break
+            entries += store.json.decodeFromString(PlanEntry.serializer(), line)
+        }
+        if (entries.isEmpty()) return@withContext 0
+
+        val upload = batch.record.kind == BatchKind.UPLOAD
+        val handles = entries.map { (if (upload) it.dst else it.src).toLong() }.distinct()
+        val nodes = sdk.read { handles.associateWith { getNodeByHandle(it) } }
+
+        val api = sdk.api
+        for (entry in entries) {
+            val node = nodes[(if (upload) entry.dst else entry.src).toLong()]
+            if (node == null) {
+                batch.failed.incrementAndGet()
+                continue
+            }
+            batch.inFlight.incrementAndGet()
+            // Neither call takes the SDK lock: they push onto the SDK's main transfer queue.
+            if (upload) {
+                val options = MegaUploadOptions.createInstance().apply {
+                    setAppData(batch.appData)
+                    setIsSourceTemporary(entry.temporary)
+                }
+                api.startUpload(entry.src, node, batch.token, options)
+            } else {
+                api.startDownload(
+                    node, entry.dst + File.separator, null, batch.appData, false, batch.token,
+                    MegaTransfer.COLLISION_CHECK_FINGERPRINT, MegaTransfer.COLLISION_RESOLUTION_NEW_WITH_N,
+                )
+            }
+        }
+        batch.record = batch.record.copy(cursor = batch.record.cursor + entries.size)
+        store.save(batch.withCounters())
+        dirty = true
+        entries.size
+    }
+
+    /** Caller holds [pumpMutex]. */
+    private fun finish(batch: ActiveBatch, phase: BatchPhase, error: String?) {
+        if (active.remove(batch.record.id) == null) return
+        runCatching { batch.reader?.close() }
+        val record = batch.withCounters().copy(phase = phase, error = error, finishedAt = System.currentTimeMillis())
+        store.save(record)
+        store.planFile(record.id).delete()
+        synchronized(finished) {
+            finished += record
+            while (finished.size > MAX_HISTORY) store.delete(finished.removeAt(0).id)
+        }
+        live.values.removeIf { it.batchId == record.id }
+        dirty = true
+    }
+
+    private fun batchOf(transfer: MegaTransfer): ActiveBatch? {
+        val appData = transfer.appData ?: return null
+        if (!appData.startsWith(APP_DATA_PREFIX)) return null
+        return active[appData.substring(APP_DATA_PREFIX.length)]
+    }
+
+    // ---- Publishing -------------------------------------------------------------------------
+
+    private suspend fun publishLoop() {
+        while (true) {
+            delay(PUBLISH_INTERVAL_MS)
+            if (!dirty) continue
+            dirty = false
+            _snapshot.value = buildSnapshot()
+        }
+    }
+
+    private fun buildSnapshot(): TransfersSnapshot {
+        val liveList = live.entries.map { (tag, t) -> tag to t }
+        val liveByBatch = liveList.groupBy { it.second.batchId }
+        val running = active.values.sortedBy { it.record.createdAt }.map { batch ->
+            val record = batch.record
+            val batchLive = liveByBatch[record.id].orEmpty()
+            BatchView(
+                id = record.id,
+                kind = record.kind,
+                title = record.title,
+                phase = record.phase,
+                detail = batch.detail,
+                totalFiles = record.totalFiles,
+                doneFiles = batch.completed.get(),
+                failedFiles = batch.failed.get(),
+                totalBytes = record.totalBytes,
+                doneBytes = batch.completedBytes.get() + batchLive.sumOf { it.second.transferred },
+                bytesPerSecond = batchLive.sumOf { it.second.bytesPerSecond },
+                error = record.error,
+            )
+        }
+        val done = synchronized(finished) { finished.toList() }.asReversed().map { record ->
+            BatchView(
+                id = record.id,
+                kind = record.kind,
+                title = record.title,
+                phase = record.phase,
+                detail = null,
+                totalFiles = record.totalFiles,
+                doneFiles = record.completedFiles,
+                failedFiles = record.failedFiles,
+                totalBytes = record.totalBytes,
+                doneBytes = record.completedBytes,
+                bytesPerSecond = 0,
+                error = record.error,
+            )
+        }
+        val liveViews = liveList
+            .filter { it.second.transferred > 0 || it.second.bytesPerSecond > 0 }
+            .sortedByDescending { it.second.bytesPerSecond }
+            .take(MAX_LIVE_SHOWN)
+            .map { (tag, t) -> LiveTransferView(tag, t.name, t.isUpload, t.transferred, t.total, t.bytesPerSecond) }
+        return TransfersSnapshot(batches = running + done, live = liveViews, paused = paused)
+    }
+
+    companion object {
+        private const val TAG = "TransferEngine"
+        private const val APP_DATA_PREFIX = "mc:"
+
+        /** Unfinished SDK transfers allowed at once across all batches. */
+        const val MAX_IN_FLIGHT = 300
+        private const val CHUNK = 100
+        private const val LIST_PAGE = 1000L
+        private const val FOLDER_CREATE_CONCURRENCY = 32
+        private const val PUMP_INTERVAL_MS = 1000L
+        private const val PUBLISH_INTERVAL_MS = 300L
+        private const val PERSIST_INTERVAL_MS = 2000L
+        private const val STALL_RECONCILE_MS = 15_000L
+        private const val MAX_HISTORY = 50
+        private const val MAX_LIVE_SHOWN = 20
+
+        fun safeName(name: String?): String =
+            (name ?: "unnamed").replace(Regex("[\\\\/:*?\"<>|\\u0000]"), "_").ifBlank { "unnamed" }
+    }
+}

@@ -27,18 +27,16 @@ import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.SwapVert
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
-import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.navigation
+import dev.megaclient.ui.common.AppNavigationScaffold
+import dev.megaclient.ui.common.NavDestination
+import dev.megaclient.ui.common.NavLayout
 import dev.megaclient.ui.home.HomeScreen
 import dev.megaclient.ui.notes.NotesScreen
 import androidx.compose.runtime.rememberCoroutineScope
@@ -144,28 +142,23 @@ private fun AppNavigation(graph: AppGraph) {
     val transfers by graph.transfers.snapshot.collectAsStateWithLifecycle()
 
     val adaptive = NavigationSuiteScaffoldDefaults.calculateFromAdaptiveInfo(currentWindowAdaptiveInfo())
-    NavigationSuiteScaffold(
-        layoutType = if (showNavigation) adaptive else NavigationSuiteType.None,
-        navigationSuiteItems = {
-            Tab.entries.forEach { tab ->
-                val selected = tab == selectedTab
-                item(
-                    selected = selected,
-                    onClick = { nav.openTab(tab, reselected = selected) },
-                    icon = {
-                        if (tab == Tab.TRANSFERS && transfers.activeBatches > 0) {
-                            BadgedBox(badge = { Badge { Text("${transfers.activeBatches}") } }) {
-                                Icon(if (selected) tab.selectedIcon else tab.icon, null)
-                            }
-                        } else {
-                            Icon(if (selected) tab.selectedIcon else tab.icon, null)
-                        }
-                    },
-                    label = { Text(tab.label) },
-                )
-            }
-        },
-    ) {
+    val layout = when {
+        !showNavigation -> NavLayout.NONE
+        adaptive == NavigationSuiteType.NavigationBar -> NavLayout.BAR
+        else -> NavLayout.RAIL
+    }
+    val destinations = Tab.entries.map { tab ->
+        val selected = tab == selectedTab
+        NavDestination(
+            label = tab.label,
+            icon = tab.icon,
+            selectedIcon = tab.selectedIcon,
+            selected = selected,
+            badge = if (tab == Tab.TRANSFERS) transfers.activeBatches else 0,
+            onClick = { nav.openTab(tab, reselected = selected) },
+        )
+    }
+    AppNavigationScaffold(layout, destinations) {
         AppNavHost(graph, nav, start, onSignOut = { scope.launch { graph.signOut() } })
     }
 }

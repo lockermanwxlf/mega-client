@@ -40,6 +40,10 @@ class PlayerViewModel(
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
+    /** The item playing now: its handle and name. Changes as the queue moves on. */
+    private val _current = MutableStateFlow(handle to "")
+    val current: StateFlow<Pair<Long, String>> = _current.asStateFlow()
+
     private val queueToken = MegaCancelToken.createInstance()
 
     val player: ExoPlayer = ExoPlayer.Builder(app)
@@ -55,6 +59,8 @@ class PlayerViewModel(
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     _error.value = null
+                    val id = mediaItem?.mediaId?.toLongOrNull() ?: return
+                    _current.value = id to (mediaItem.mediaMetadata.title?.toString() ?: "")
                 }
             })
         }
@@ -63,6 +69,7 @@ class PlayerViewModel(
         viewModelScope.launch {
             graph.session.awaitReady()
             val name = graph.sdk.read { getNodeByHandle(handle)?.name } ?: ""
+            _current.value = handle to name
             player.setMediaItem(item(handle, name))
             player.prepare()
             player.play()

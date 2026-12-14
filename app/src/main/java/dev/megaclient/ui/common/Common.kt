@@ -1,5 +1,8 @@
 package dev.megaclient.ui.common
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -32,6 +35,18 @@ fun rememberDownloader(graph: AppGraph): (handle: Long, name: String) -> Unit {
     val context = LocalContext.current
 
     fun start(handle: Long, name: String, folder: String) {
+        val cached = graph.originals.cached(handle)
+        if (cached != null) {
+            // Already on the device (viewed at full quality): copy it, no transfer quota used.
+            graph.scope.launch {
+                val saved = Storage.saveCopy(context, folder, cached, name)
+                withContext(Dispatchers.Main) {
+                    val message = if (saved) "Saved to ${Storage.folderLabel(folder)}" else "Couldn't save $name"
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                }
+            }
+            return
+        }
         graph.transfers.download(listOf(handle), folder, name)
         Toast.makeText(context, "Downloading to ${Storage.folderLabel(folder)}", Toast.LENGTH_SHORT).show()
     }

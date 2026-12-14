@@ -84,13 +84,14 @@ private fun NavRail(destinations: List<NavDestination>) {
         Column(
             Modifier
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
-                .width(96.dp)
+                .width(80.dp)
                 .padding(top = 28.dp, bottom = 16.dp)
                 .selectableGroup(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            destinations.forEach { NavItem(it, Modifier.width(80.dp)) }
+            // Square items: the highlight is as wide as it is tall.
+            destinations.forEach { NavItem(it, Modifier.size(68.dp)) }
         }
     }
 }
@@ -129,8 +130,9 @@ private fun NavItem(destination: NavDestination, modifier: Modifier) {
         modifier = modifier,
     ) {
         Column(
-            Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            Modifier.padding(horizontal = 2.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
             val icon = if (destination.selected) destination.selectedIcon else destination.icon
             if (destination.badge > 0) {

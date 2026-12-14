@@ -3,17 +3,16 @@ package dev.megaclient.ui.image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,6 +37,11 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
 import dev.megaclient.AppGraph
+import dev.megaclient.ui.common.rememberDownloader
+import dev.megaclient.ui.media.MediaDetails
+import dev.megaclient.ui.media.MediaInfoSheet
+import dev.megaclient.ui.media.MediaTopBar
+import dev.megaclient.ui.media.loadMediaDetails
 
 /**
  * Shows an image at full quality: the original file, downloaded once into [AppGraph.originals]
@@ -45,14 +49,27 @@ import dev.megaclient.AppGraph
  * thumbnail stands in, blurred, if the folder list already cached it (no extra request).
  */
 @Composable
-fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit) {
+fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder: (Long) -> Unit) {
     val context = LocalContext.current
+    val download = rememberDownloader(graph)
+    var name by remember(handle) { mutableStateOf("") }
+    var chromeVisible by rememberSaveable { mutableStateOf(true) }
+    var showInfo by rememberSaveable { mutableStateOf(false) }
+    var details by remember(handle) { mutableStateOf<MediaDetails?>(null) }
     val thumbnail = remember(handle) { graph.thumbnails.cached(handle) }
     var original by remember(handle) { mutableStateOf(graph.originals.cached(handle)) }
     var progress by remember(handle) { mutableFloatStateOf(0f) }
     var error by remember(handle) { mutableStateOf<String?>(null) }
     var drawn by remember(handle) { mutableStateOf(false) }
     var attempt by remember(handle) { mutableIntStateOf(0) }
+
+    LaunchedEffect(handle) {
+        graph.session.awaitReady()
+        name = graph.sdk.read { getNodeByHandle(handle)?.name } ?: ""
+    }
+    LaunchedEffect(showInfo, original) {
+        if (showInfo) details = loadMediaDetails(graph, handle, local = original)
+    }
 
     LaunchedEffect(handle, attempt) {
         if (original != null) return@LaunchedEffect
@@ -78,6 +95,7 @@ fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit) {
             Modifier
                 .fillMaxSize()
                 .transformable(transform)
+                .pointerInput(Unit) { detectTapGestures(onTap = { chromeVisible = !chromeVisible }) }
                 .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
         ) {
             if (thumbnail != null && !drawn) {
@@ -131,8 +149,18 @@ fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxWidth().statusBarsPadding(),
             )
         }
-        IconButton(onClick = onBack, modifier = Modifier.statusBarsPadding().padding(4.dp)) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
+        MediaTopBar(
+            visible = chromeVisible,
+            title = name,
+            onBack = onBack,
+            onDownload = { download(handle, name) },
+            onInfo = { showInfo = true },
+        )
+        if (showInfo) {
+            MediaInfoSheet(details, onDismiss = { showInfo = false }, onOpenFolder = {
+                showInfo = false
+                onOpenFolder(it)
+            })
         }
     }
 }

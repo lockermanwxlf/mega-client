@@ -6,16 +6,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import android.view.View
+import androidx.media3.common.C
+import dev.megaclient.AppGraph
+import dev.megaclient.ui.common.rememberDownloader
+import dev.megaclient.ui.media.MediaDetails
+import dev.megaclient.ui.media.MediaInfoSheet
+import dev.megaclient.ui.media.MediaTopBar
+import dev.megaclient.ui.media.loadMediaDetails
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -31,8 +39,25 @@ import androidx.media3.ui.PlayerView
 
 @OptIn(UnstableApi::class)
 @Composable
-fun PlayerScreen(viewModel: PlayerViewModel, onBack: () -> Unit) {
+fun PlayerScreen(graph: AppGraph, viewModel: PlayerViewModel, onBack: () -> Unit, onOpenFolder: (Long) -> Unit) {
     val error by viewModel.error.collectAsStateWithLifecycle()
+    val current by viewModel.current.collectAsStateWithLifecycle()
+    val download = rememberDownloader(graph)
+    // The bar follows the player's own controls: a tap shows both, and both hide together.
+    var controlsVisible by remember { mutableStateOf(true) }
+    var showInfo by rememberSaveable { mutableStateOf(false) }
+    var details by remember { mutableStateOf<MediaDetails?>(null) }
+    LaunchedEffect(showInfo, current) {
+        if (!showInfo) return@LaunchedEffect
+        details = null
+        val player = viewModel.player
+        details = loadMediaDetails(
+            graph,
+            current.first,
+            playerSize = player.videoSize.let { it.width to it.height },
+            playerDurationMs = player.duration.takeIf { it != C.TIME_UNSET },
+        )
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner) {
@@ -51,12 +76,25 @@ fun PlayerScreen(viewModel: PlayerViewModel, onBack: () -> Unit) {
                     setShowNextButton(true)
                     setShowPreviousButton(true)
                     setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                    setControllerVisibilityListener(
+                        PlayerView.ControllerVisibilityListener { controlsVisible = it == View.VISIBLE },
+                    )
                 }
             },
             modifier = Modifier.fillMaxSize(),
         )
-        IconButton(onClick = onBack, modifier = Modifier.statusBarsPadding().padding(4.dp)) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
+        MediaTopBar(
+            visible = controlsVisible || error != null,
+            title = current.second,
+            onBack = onBack,
+            onDownload = { download(current.first, current.second) },
+            onInfo = { showInfo = true },
+        )
+        if (showInfo) {
+            MediaInfoSheet(details, onDismiss = { showInfo = false }, onOpenFolder = {
+                showInfo = false
+                onOpenFolder(it)
+            })
         }
         error?.let {
             Column(

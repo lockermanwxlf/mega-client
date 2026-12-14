@@ -170,6 +170,18 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
     val openImage: (Long) -> Unit = { nav.navigate(Routes.image(it)) }
     val openSettings = { nav.navigate(Routes.SETTINGS) }
 
+    // From a photo or video: close it, switch to the Drive tab, and open the folder there.
+    val showInDrive: (Long) -> Unit = { folder ->
+        nav.popBackStack()
+        nav.navigate(Tab.DRIVE.route) {
+            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+        if (folder == graph.session.rootHandle.value) nav.popBackStack(Tab.DRIVE.start, inclusive = false)
+        else nav.navigate(Routes.folder(folder))
+    }
+
     @Composable
     fun Drive(handle: Long, onBack: (() -> Unit)?) {
         val vm: DriveViewModel = viewModel(factory = viewModelFactory { initializer { DriveViewModel(graph, handle) } })
@@ -224,10 +236,10 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
             val vm: PlayerViewModel = viewModel(factory = viewModelFactory {
                 initializer { PlayerViewModel(app, graph, handle, parent) }
             })
-            PlayerScreen(vm, onBack = { nav.popBackStack() })
+            PlayerScreen(graph, vm, onBack = { nav.popBackStack() }, onOpenFolder = showInDrive)
         }
         composable(Routes.IMAGE, arguments = listOf(navArgument("handle") { type = NavType.LongType })) { entry ->
-            ImageScreen(graph, entry.arguments!!.getLong("handle"), onBack = { nav.popBackStack() })
+            ImageScreen(graph, entry.arguments!!.getLong("handle"), onBack = { nav.popBackStack() }, onOpenFolder = showInDrive)
         }
     }
 }

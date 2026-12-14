@@ -35,6 +35,8 @@ class AppGraph(app: Application) {
         transfers.clearAll()
         session.logout()
         recents.clear()
+        // Tabs point at this account's folders.
+        settings.setRecentsTabs(emptyList())
         notes.clear()
         thumbnails.clear()
         originals.clear()

@@ -1,5 +1,16 @@
 package dev.megaclient.ui.home
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import dev.megaclient.settings.RecentsTab
+import dev.megaclient.ui.common.FolderPickerDialog
 import android.text.format.DateFormat
 import android.text.format.DateUtils
 import android.text.format.Formatter
@@ -73,8 +84,14 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onSignOut: () -> Unit,
 ) {
-    val state by graph.recents.state.collectAsStateWithLifecycle()
+    val tabs by graph.settings.recentsTabs.collectAsStateWithLifecycle()
+    // The folder whose tab is selected; ALL_TAB for the whole drive.
+    var selected by rememberSaveable { mutableLongStateOf(ALL_TAB) }
+    if (selected != ALL_TAB && tabs.none { it.handle == selected }) selected = ALL_TAB
+    val feed = if (selected == ALL_TAB) graph.recents.all else graph.recents.folder(selected)
+    val state by feed.state.collectAsStateWithLifecycle()
     val session by graph.session.state.collectAsStateWithLifecycle()
+    var picking by rememberSaveable { mutableStateOf(false) }
     var mediaOnly by rememberSaveable { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(setOf<String>()) }
     val download = rememberDownloader(graph)
@@ -99,20 +116,37 @@ fun HomeScreen(
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             SessionBanner(session, fromCache = state.fromCache, onRetry = graph.session::retry)
-            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RecentsTabRow(
+                tabs = tabs,
+                selected = selected,
+                onSelect = { selected = it },
+                onAdd = { picking = true },
+                onOpenFolder = onOpenFolder,
+                onRemove = { handle ->
+                    graph.settings.setRecentsTabs(tabs.filterNot { it.handle == handle })
+                    graph.recents.forget(handle)
+                    if (selected == handle) selected = ALL_TAB
+                },
+            )
+            Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = !mediaOnly, onClick = { mediaOnly = false }, label = { Text("All") })
                 FilterChip(selected = mediaOnly, onClick = { mediaOnly = true }, label = { Text("Photos & videos") })
             }
             PullToRefreshBox(
                 isRefreshing = state.loading && state.buckets.isNotEmpty(),
-                onRefresh = graph.recents::refresh,
+                onRefresh = feed::refresh,
                 modifier = Modifier.fillMaxSize(),
             ) {
                 when {
                     buckets.isEmpty() && (state.loading || session !is SessionState.Ready) && !state.loaded -> CenteredProgress()
                     buckets.isEmpty() && state.error != null -> CenteredText(state.error!!)
                     buckets.isEmpty() -> CenteredText(
-                        if (mediaOnly) "No photos or videos added in the last 30 days" else "No files added in the last 30 days",
+                        when {
+                            selected != ALL_TAB && mediaOnly -> "No photos or videos in this folder"
+                            selected != ALL_TAB -> "No files in this folder"
+                            mediaOnly -> "No photos or videos added in the last 30 days"
+                            else -> "No files added in the last 30 days"
+                        },
                     )
                     else -> RecentsList(
                         buckets = buckets,
@@ -125,6 +159,19 @@ fun HomeScreen(
                 }
             }
         }
+    }
+    if (picking) {
+        FolderPickerDialog(
+            graph = graph,
+            title = "New Recents tab",
+            confirmLabel = "Show new files in",
+            onPick = { handle, name ->
+                picking = false
+                if (tabs.none { it.handle == handle }) graph.settings.setRecentsTabs(tabs + RecentsTab(handle, name))
+                selected = handle
+            },
+            onDismiss = { picking = false },
+        )
     }
 }
 
@@ -330,3 +377,77 @@ private fun dayLabel(seconds: Long, context: android.content.Context): String {
 private const val GRID_COLUMNS = 4
 private const val GRID_ROWS_COLLAPSED = 2
 private const val FILES_COLLAPSED = 3
+
+private const val ALL_TAB = -1L
+
+/**
+ * "All" plus one tab per picked folder, and a + to add one. Long-pressing a folder tab offers to
+ * open the folder or remove the tab.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RecentsTabRow(
+    tabs: List<RecentsTab>,
+    selected: Long,
+    onSelect: (Long) -> Unit,
+    onAdd: () -> Unit,
+    onOpenFolder: (Long) -> Unit,
+    onRemove: (Long) -> Unit,
+) {
+    val index = if (selected == ALL_TAB) 0 else tabs.indexOfFirst { it.handle == selected } + 1
+    ScrollableTabRow(
+        selectedTabIndex = index,
+        edgePadding = 8.dp,
+        divider = {},
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        RecentsTabLabel("All", selected == ALL_TAB, onClick = { onSelect(ALL_TAB) })
+        tabs.forEach { tab ->
+            var menu by remember { mutableStateOf(false) }
+            Box {
+                RecentsTabLabel(
+                    tab.name,
+                    selected == tab.handle,
+                    onClick = { onSelect(tab.handle) },
+                    onLongClick = { menu = true },
+                )
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Open folder") }, onClick = {
+                        menu = false
+                        onOpenFolder(tab.handle)
+                    })
+                    DropdownMenuItem(text = { Text("Remove tab") }, onClick = {
+                        menu = false
+                        onRemove(tab.handle)
+                    })
+                }
+            }
+        }
+        Box(
+            Modifier.clickable(onClick = onAdd).padding(horizontal = 16.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Default.Add, "Add a folder tab", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RecentsTabLabel(label: String, selected: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)? = null) {
+    Box(
+        Modifier
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.titleSmall,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 180.dp),
+        )
+    }
+}

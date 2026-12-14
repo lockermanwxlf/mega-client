@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import nz.mega.sdk.MegaApiJava
 
 /** What a download does when a file with the same name is already in the destination folder. */
@@ -38,6 +39,10 @@ data class SortOrder(val by: SortField = SortField.NAME, val descending: Boolean
             SortField.MODIFIED -> if (descending) MegaApiJava.ORDER_MODIFICATION_DESC else MegaApiJava.ORDER_MODIFICATION_ASC
         }
 }
+
+/** A Recents tab: new files anywhere under [handle]. [name] is the folder's name when it was picked. */
+@Serializable
+data class RecentsTab(val handle: Long, val name: String)
 
 /** App preferences, stored in SharedPreferences and exposed as flows for the UI. */
 class Settings(context: Context) {
@@ -93,7 +98,22 @@ class Settings(context: Context) {
         _sortOrder.value = order
     }
 
+    private val _recentsTabs = MutableStateFlow(
+        prefs.getString(KEY_RECENTS_TABS, null)
+            ?.let { runCatching { Json.decodeFromString<List<RecentsTab>>(it) }.getOrNull() }
+            .orEmpty(),
+    )
+
+    /** The folder tabs on Home, in the order they were added. */
+    val recentsTabs: StateFlow<List<RecentsTab>> = _recentsTabs.asStateFlow()
+
+    fun setRecentsTabs(tabs: List<RecentsTab>) {
+        prefs.edit().putString(KEY_RECENTS_TABS, Json.encodeToString(tabs)).apply()
+        _recentsTabs.value = tabs
+    }
+
     private companion object {
+        const val KEY_RECENTS_TABS = "recents_tabs"
         const val KEY_SORT_FIELD = "sort_field"
         const val KEY_SORT_DESCENDING = "sort_descending"
         const val KEY_INCLUDE_PREVIEWS = "update_include_previews"

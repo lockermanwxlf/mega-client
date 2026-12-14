@@ -2,6 +2,8 @@ package dev.megaclient
 
 import android.app.Application
 import dev.megaclient.data.SnapshotCache
+import dev.megaclient.notes.NoteToSelf
+import dev.megaclient.recents.Recents
 import dev.megaclient.sdk.NodeAttributeLoader
 import dev.megaclient.sdk.SdkGateway
 import dev.megaclient.session.SessionManager
@@ -25,10 +27,14 @@ class AppGraph(app: Application) {
     val settings = Settings(app)
     val updater = Updater(app, settings, scope)
     val transfers = TransferEngine(app, sdk, session, settings, scope)
+    val recents = Recents(sdk, session, scope, File(app.filesDir, "recents"))
+    val notes = NoteToSelf(app, sdk, session, transfers, scope)
 
     suspend fun signOut() {
         transfers.clearAll()
         session.logout()
+        recents.clear()
+        notes.clear()
         thumbnails.clear()
         previews.clear()
     }

@@ -12,7 +12,35 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.StickyNote2
+import androidx.compose.material.icons.automirrored.outlined.StickyNote2
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.navigation
+import dev.megaclient.ui.home.HomeScreen
+import dev.megaclient.ui.notes.NotesScreen
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -63,26 +91,39 @@ private fun AppTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = colors, content = content)
 }
 
+/** The app's sections, each with its own back stack. */
+private enum class Tab(val route: String, val start: String, val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
+    HOME("tab/home", "home", "Home", Icons.Outlined.Home, Icons.Filled.Home),
+    DRIVE("tab/drive", "drive", "Drive", Icons.Outlined.Cloud, Icons.Filled.Cloud),
+    NOTES("tab/notes", "notes", "Notes", Icons.AutoMirrored.Outlined.StickyNote2, Icons.AutoMirrored.Filled.StickyNote2),
+    TRANSFERS("tab/transfers", "transfers", "Transfers", Icons.Outlined.SwapVert, Icons.Filled.SwapVert),
+}
+
 private object Routes {
     const val LOGIN = "login"
-    const val DRIVE = "drive/{handle}"
-    const val TRANSFERS = "transfers"
+
+    /** A folder opened from any tab; it stays in that tab's back stack. */
+    const val FOLDER = "folder/{handle}"
     const val PLAYER = "player/{handle}/{parent}"
     const val IMAGE = "image/{handle}"
     const val SETTINGS = "settings"
 
-    fun drive(handle: Long) = "drive/$handle"
+    fun folder(handle: Long) = "folder/$handle"
     fun player(handle: Long, parent: Long) = "player/$handle/$parent"
     fun image(handle: Long) = "image/$handle"
+
+    /** Screens drawn full-screen, without the navigation bar or rail. */
+    val fullScreen = setOf(LOGIN, PLAYER, IMAGE, SETTINGS)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AppNavigation(graph: AppGraph) {
     val nav = rememberNavController()
     val scope = rememberCoroutineScope()
-    // A saved session opens straight into the drive, drawn from the snapshot cache while the
-    // session resumes in the background. No blocking splash.
-    val start = if (graph.session.hasSession) Routes.drive(DriveViewModel.ROOT) else Routes.LOGIN
+    // A saved session opens straight into Home, drawn from cached data while the session
+    // resumes in the background. No blocking splash.
+    val start = if (graph.session.hasSession) Tab.HOME.route else Routes.LOGIN
 
     LaunchedEffect(Unit) {
         graph.session.state.collect { state ->
@@ -92,30 +133,90 @@ private fun AppNavigation(graph: AppGraph) {
         }
     }
 
+    val backStack by nav.currentBackStack.collectAsState()
+    val current = backStack.lastOrNull()?.destination
+    // The tab whose stack is showing: the nearest tab graph below the top of the back stack.
+    val selectedTab = backStack.asReversed().firstNotNullOfOrNull { entry ->
+        Tab.entries.firstOrNull { tab -> entry.destination.route == tab.route }
+    } ?: Tab.HOME
+    // Hidden while typing, so the keyboard sits right under what's being typed into.
+    val showNavigation = current != null && current.route !in Routes.fullScreen && !WindowInsets.isImeVisible
+    val transfers by graph.transfers.snapshot.collectAsStateWithLifecycle()
+
+    val adaptive = NavigationSuiteScaffoldDefaults.calculateFromAdaptiveInfo(currentWindowAdaptiveInfo())
+    NavigationSuiteScaffold(
+        layoutType = if (showNavigation) adaptive else NavigationSuiteType.None,
+        navigationSuiteItems = {
+            Tab.entries.forEach { tab ->
+                val selected = tab == selectedTab
+                item(
+                    selected = selected,
+                    onClick = { nav.openTab(tab, reselected = selected) },
+                    icon = {
+                        if (tab == Tab.TRANSFERS && transfers.activeBatches > 0) {
+                            BadgedBox(badge = { Badge { Text("${transfers.activeBatches}") } }) {
+                                Icon(if (selected) tab.selectedIcon else tab.icon, null)
+                            }
+                        } else {
+                            Icon(if (selected) tab.selectedIcon else tab.icon, null)
+                        }
+                    },
+                    label = { Text(tab.label) },
+                )
+            }
+        },
+    ) {
+        AppNavHost(graph, nav, start, onSignOut = { scope.launch { graph.signOut() } })
+    }
+}
+
+@Composable
+private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, onSignOut: () -> Unit) {
+    val openFolder: (Long) -> Unit = { nav.navigate(Routes.folder(it)) }
+    val openVideo: (Long, Long) -> Unit = { h, parent -> nav.navigate(Routes.player(h, parent)) }
+    val openImage: (Long) -> Unit = { nav.navigate(Routes.image(it)) }
+    val openSettings = { nav.navigate(Routes.SETTINGS) }
+
+    @Composable
+    fun Drive(handle: Long, onBack: (() -> Unit)?) {
+        val vm: DriveViewModel = viewModel(factory = viewModelFactory { initializer { DriveViewModel(graph, handle) } })
+        DriveScreen(
+            graph = graph,
+            viewModel = vm,
+            onBack = onBack,
+            onOpenFolder = openFolder,
+            onOpenVideo = openVideo,
+            onOpenImage = openImage,
+            onOpenSettings = openSettings,
+            onSignOut = onSignOut,
+        )
+    }
+
     NavHost(navController = nav, startDestination = start) {
         composable(Routes.LOGIN) {
-            LoginScreen(graph.session, onSignedIn = { nav.openRoot() })
+            LoginScreen(graph.session, onSignedIn = { nav.navigate(Tab.HOME.route) { popUpTo(0) } })
         }
-        composable(Routes.DRIVE, arguments = listOf(navArgument("handle") { type = NavType.LongType })) { entry ->
-            val handle = entry.arguments!!.getLong("handle")
-            val vm: DriveViewModel = viewModel(factory = viewModelFactory { initializer { DriveViewModel(graph, handle) } })
-            DriveScreen(
-                graph = graph,
-                viewModel = vm,
-                onBack = if (handle == DriveViewModel.ROOT) null else ({ nav.popBackStack() }),
-                onOpenFolder = { nav.navigate(Routes.drive(it)) },
-                onOpenVideo = { h, parent -> nav.navigate(Routes.player(h, parent)) },
-                onOpenImage = { nav.navigate(Routes.image(it)) },
-                onOpenTransfers = { nav.navigate(Routes.TRANSFERS) },
-                onOpenSettings = { nav.navigate(Routes.SETTINGS) },
-                onSignOut = { scope.launch { graph.signOut() } },
-            )
+        navigation(route = Tab.HOME.route, startDestination = Tab.HOME.start) {
+            composable(Tab.HOME.start) {
+                HomeScreen(graph, openFolder, openVideo, openImage, openSettings, onSignOut)
+            }
+        }
+        navigation(route = Tab.DRIVE.route, startDestination = Tab.DRIVE.start) {
+            composable(Tab.DRIVE.start) { Drive(DriveViewModel.ROOT, onBack = null) }
+        }
+        navigation(route = Tab.NOTES.route, startDestination = Tab.NOTES.start) {
+            composable(Tab.NOTES.start) {
+                NotesScreen(graph, openFolder, openVideo, openImage, openSettings, onSignOut)
+            }
+        }
+        navigation(route = Tab.TRANSFERS.route, startDestination = Tab.TRANSFERS.start) {
+            composable(Tab.TRANSFERS.start) { TransfersScreen(graph.transfers, onBack = null) }
+        }
+        composable(Routes.FOLDER, arguments = listOf(navArgument("handle") { type = NavType.LongType })) { entry ->
+            Drive(entry.arguments!!.getLong("handle"), onBack = { nav.popBackStack() })
         }
         composable(Routes.SETTINGS) {
             SettingsScreen(graph.settings, onBack = { nav.popBackStack() })
-        }
-        composable(Routes.TRANSFERS) {
-            TransfersScreen(graph.transfers, onBack = { nav.popBackStack() })
         }
         composable(
             Routes.PLAYER,
@@ -138,6 +239,18 @@ private fun AppNavigation(graph: AppGraph) {
     }
 }
 
-private fun NavHostController.openRoot() {
-    navigate(Routes.drive(DriveViewModel.ROOT)) { popUpTo(0) }
+/**
+ * Switches to [tab], restoring where the user was in it. Tapping the current tab again goes
+ * back to its first screen.
+ */
+private fun NavHostController.openTab(tab: Tab, reselected: Boolean) {
+    if (reselected) {
+        popBackStack(tab.start, inclusive = false)
+        return
+    }
+    navigate(tab.route) {
+        popUpTo(graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
 }

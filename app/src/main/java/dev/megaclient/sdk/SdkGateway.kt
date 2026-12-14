@@ -30,6 +30,7 @@ import nz.mega.sdk.MegaRequest
 import nz.mega.sdk.MegaRequestListenerInterface
 import nz.mega.sdk.MegaSet
 import nz.mega.sdk.MegaSetElement
+import nz.mega.sdk.MegaTransfer
 import nz.mega.sdk.MegaTransferListenerInterface
 import nz.mega.sdk.MegaUser
 import nz.mega.sdk.MegaUserAlert
@@ -203,6 +204,41 @@ class SdkGateway(context: Context, private val scope: CoroutineScope) {
         }
         api.start(listener)
     }
+
+    /**
+     * Runs a single transfer started by [start] and suspends until it finishes. Returns the
+     * transfer's node handle: for an upload, the new node. These transfers carry no app data, so
+     * the transfer engine ignores them; use them only for small files the user doesn't track.
+     */
+    suspend fun transfer(start: MegaApiJava.(MegaTransferListenerInterface) -> Unit): Long =
+        suspendCancellableCoroutine { cont ->
+            val listener = object : MegaTransferListenerInterface {
+                override fun onTransferStart(api: MegaApiJava, transfer: MegaTransfer) = Unit
+                override fun onTransferData(api: MegaApiJava, transfer: MegaTransfer, buffer: ByteArray) = true
+                override fun onTransferUpdate(api: MegaApiJava, transfer: MegaTransfer) = Unit
+                override fun onTransferTemporaryError(api: MegaApiJava, transfer: MegaTransfer, e: MegaError) = Unit
+                override fun onFolderTransferUpdate(
+                    api: MegaApiJava,
+                    transfer: MegaTransfer,
+                    stage: Int,
+                    folderCount: Long,
+                    createdFolderCount: Long,
+                    fileCount: Long,
+                    currentFolder: String?,
+                    currentFileLeafName: String?,
+                ) = Unit
+
+                override fun onTransferFinish(api: MegaApiJava, transfer: MegaTransfer, e: MegaError) {
+                    if (!cont.isActive) return
+                    if (e.errorCode == MegaError.API_OK) {
+                        cont.resume(transfer.nodeHandle)
+                    } else {
+                        cont.resumeWithException(SdkException(e.errorCode, e.errorString ?: "Transfer failed"))
+                    }
+                }
+            }
+            api.start(listener)
+        }
 
     /** [request] for calls whose result is only success or failure. */
     suspend fun call(start: MegaApiJava.(MegaRequestListenerInterface) -> Unit) =

@@ -46,7 +46,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TransfersScreen(engine: TransferEngine, onBack: () -> Unit) {
+fun TransfersScreen(engine: TransferEngine, onBack: (() -> Unit)?) {
     val snapshot by engine.snapshot.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
@@ -54,7 +54,9 @@ fun TransfersScreen(engine: TransferEngine, onBack: () -> Unit) {
         topBar = {
             TopAppBar(
                 title = { Text("Transfers") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                navigationIcon = {
+                    if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                },
                 actions = {
                     IconButton(onClick = { scope.launch { runCatching { engine.setPaused(!snapshot.paused) } } }) {
                         if (snapshot.paused) Icon(Icons.Default.PlayArrow, "Resume all")

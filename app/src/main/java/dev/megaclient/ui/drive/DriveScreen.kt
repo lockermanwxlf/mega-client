@@ -30,11 +30,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Upload
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -55,7 +51,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -73,7 +68,8 @@ import dev.megaclient.sdk.FileKind
 import dev.megaclient.sdk.NodeAttributeLoader
 import dev.megaclient.sdk.NodeRow
 import dev.megaclient.session.SessionState
-import dev.megaclient.BuildConfig
+import dev.megaclient.ui.common.AppOverflowMenu
+import dev.megaclient.ui.common.rememberDownloader
 import dev.megaclient.util.Storage
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -86,15 +82,12 @@ fun DriveScreen(
     onOpenFolder: (Long) -> Unit,
     onOpenVideo: (handle: Long, parent: Long) -> Unit,
     onOpenImage: (Long) -> Unit,
-    onOpenTransfers: () -> Unit,
     onOpenSettings: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     val context = LocalContext.current
     val state by viewModel.state.collectAsStateWithLifecycle()
     val session by graph.session.state.collectAsStateWithLifecycle()
-    val transfers by graph.transfers.snapshot.collectAsStateWithLifecycle()
-    var menuOpen by remember { mutableStateOf(false) }
     var uploadMenuOpen by remember { mutableStateOf(false) }
 
     // Uploads read the picked documents and folders directly through their content URIs.
@@ -114,35 +107,8 @@ fun DriveScreen(
         Toast.makeText(context, "Upload started", Toast.LENGTH_SHORT).show()
     }
 
-    fun startDownload(handle: Long, name: String, folder: String) {
-        graph.transfers.download(listOf(handle), folder, name)
-        Toast.makeText(context, "Downloading to ${Storage.folderLabel(folder)}", Toast.LENGTH_SHORT).show()
-    }
-
-    // The item waiting for a download folder to be picked; saved across configuration changes.
-    var pendingHandle by rememberSaveable { mutableStateOf<Long?>(null) }
-    var pendingName by rememberSaveable { mutableStateOf("") }
-
-    val pickDownloadFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-        val handle = pendingHandle
-        pendingHandle = null
-        if (uri == null || handle == null) return@rememberLauncherForActivityResult
-        Storage.setDownloadFolder(context, graph.settings, uri)
-        startDownload(handle, pendingName, uri.toString())
-    }
-
-    fun download(row: NodeRow) {
-        val folder = Storage.usableDownloadFolder(context, graph.settings)
-        if (folder != null) {
-            startDownload(row.handle, row.name, folder)
-        } else {
-            // First download (or the folder's access was lost): ask where downloads go.
-            pendingHandle = row.handle
-            pendingName = row.name
-            Toast.makeText(context, "Choose a folder for downloads", Toast.LENGTH_SHORT).show()
-            pickDownloadFolder.launch(null)
-        }
-    }
+    val downloader = rememberDownloader(graph)
+    fun download(row: NodeRow) = downloader(row.handle, row.name)
 
     Scaffold(
         topBar = {
@@ -154,11 +120,6 @@ fun DriveScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = onOpenTransfers) {
-                        BadgedBox(badge = {
-                            if (transfers.activeBatches > 0) Badge { Text("${transfers.activeBatches}") }
-                        }) { Icon(Icons.Default.SwapVert, "Transfers") }
-                    }
                     Box {
                         IconButton(
                             onClick = { uploadMenuOpen = true },
@@ -175,25 +136,7 @@ fun DriveScreen(
                             })
                         }
                     }
-                    Box {
-                        IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, "More") }
-                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            if (BuildConfig.UPDATES_ENABLED) {
-                                DropdownMenuItem(text = { Text("Check for updates") }, onClick = {
-                                    menuOpen = false
-                                    graph.updater.check()
-                                })
-                            }
-                            DropdownMenuItem(text = { Text("Settings") }, onClick = {
-                                menuOpen = false
-                                onOpenSettings()
-                            })
-                            DropdownMenuItem(text = { Text("Sign out") }, onClick = {
-                                menuOpen = false
-                                onSignOut()
-                            })
-                        }
-                    }
+                    AppOverflowMenu(graph, onOpenSettings, onSignOut)
                 },
             )
         },
@@ -231,7 +174,7 @@ fun DriveScreen(
 }
 
 @Composable
-private fun SessionBanner(session: SessionState, fromCache: Boolean, onRetry: () -> Unit) {
+internal fun SessionBanner(session: SessionState, fromCache: Boolean, onRetry: () -> Unit) {
     val text: String?
     var progress: Float? = null
     var showProgress = false
@@ -326,7 +269,7 @@ private fun subtitle(row: NodeRow): String {
 }
 
 @Composable
-private fun NodeIcon(row: NodeRow, thumbnails: NodeAttributeLoader) {
+internal fun NodeIcon(row: NodeRow, thumbnails: NodeAttributeLoader) {
     val iconSize = Modifier.size(40.dp)
     if (row.hasThumbnail) {
         // Only rows on screen are composed, so only visible thumbnails are ever requested.
@@ -346,7 +289,7 @@ private fun NodeIcon(row: NodeRow, thumbnails: NodeAttributeLoader) {
     Icon(kindIcon(row.kind), contentDescription = null, modifier = iconSize, tint = MaterialTheme.colorScheme.primary)
 }
 
-private fun kindIcon(kind: FileKind): ImageVector = when (kind) {
+internal fun kindIcon(kind: FileKind): ImageVector = when (kind) {
     FileKind.FOLDER -> Icons.Default.Folder
     FileKind.VIDEO -> Icons.Default.Movie
     FileKind.IMAGE -> Icons.Default.Image

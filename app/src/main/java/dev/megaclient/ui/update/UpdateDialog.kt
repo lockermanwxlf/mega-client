@@ -59,7 +59,7 @@ fun UpdateDialog(updater: Updater) {
             title = { Text("Allow updates") },
             text = {
                 Text(
-                    "To install updates itself, mega-client needs permission to install apps. " +
+                    "To install updates itself, MEGA needs permission to install apps. " +
                         "Turn on \"Allow from this source\", then come back. You only need to do this once.",
                 )
             },

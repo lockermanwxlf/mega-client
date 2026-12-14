@@ -67,14 +67,17 @@ Also set `MEGA_CLIENT_KEYSTORE_PASSWORD`, `MEGA_CLIENT_KEY_ALIAS` (`mega-client`
 
 | Package | What it does |
 |---|---|
-| `sdk` | `SdkGateway`, the only class that calls the SDK. It runs callbacks on the SDK thread, sends locking calls through a dedicated dispatcher and coalesces node updates. It also holds the thumbnail and preview loader and the streaming server. |
+| `sdk` | `SdkGateway`, the only class that calls the SDK. It runs callbacks on the SDK thread, sends locking calls through a dedicated dispatcher and coalesces node updates. It also holds the thumbnail and preview loader and the streaming data source for the player. |
 | `session` | Login, two-factor sign-in and session resume. Screens never block on it. |
 | `data` | Snapshot cache of recently viewed folders, so the app shows something immediately on a cold start. |
+| `recents` | Recently added and updated files across the drive (the SDK's recent actions), cached for an instant Home screen. |
+| `notes` | Note to self, kept in a "Note to self" drive folder: text notes are small `note-<time>.txt` files and sent files are uploaded there. MEGA's own Note to self lives in MEGAchat, whose licence only allows reviewing the code, so this app doesn't use it. |
+| `update` | In-app update check and install (see In-app updates above). |
 | `transfers` | Chunked transfer engine (never uses SDK folder transfers), batch persistence and the foreground service. |
 | `mega-sdk` (module) | Builds the SDK submodule into `libmega.so` and its Java bindings. |
-| `ui` | Paged drive browser, transfers screen, lazy-queue video and audio player, and image preview. |
+| `ui` | Home (Recents), paged drive browser, Note to self, transfers screen, lazy-queue video and audio player, and image preview. A bottom bar on phones, a side rail on wide and unfolded screens. |
 
 ## Known gaps
 
-- No `content://` access from the SDK. That needs a `FileWrapper` Java class the SDK looks up by name, and this app doesn't implement it. Picked files without a filesystem path are copied to the cache before uploading.
-- Not built yet: search, rename, move, delete, shares, links, offline, camera uploads, chat.
+- Not built yet: search, rename, move, shares, links, offline, camera uploads.
+- No chat with other people: MEGA's chat library (MEGAchat) is licensed for code review only.

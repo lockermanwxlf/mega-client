@@ -69,7 +69,7 @@ class UpdatedReceiver : BroadcastReceiver() {
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle("mega-client updated to ${BuildConfig.VERSION_NAME}")
+            .setContentTitle("MEGA updated to ${BuildConfig.VERSION_NAME}")
             .setContentText("Tap to open")
             .setContentIntent(open)
             .setAutoCancel(true)

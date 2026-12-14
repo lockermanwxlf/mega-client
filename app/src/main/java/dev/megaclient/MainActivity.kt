@@ -48,6 +48,8 @@ import androidx.navigation.NavHostController
 import dev.megaclient.ui.update.UpdateDialog
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
@@ -197,7 +199,16 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
         )
     }
 
-    NavHost(navController = nav, startDestination = start) {
+    // No transitions: a tap or back gesture changes the screen at once. (A fade also left a
+    // playing video on top for its duration: the video surface doesn't fade with the screen.)
+    NavHost(
+        navController = nav,
+        startDestination = start,
+        enterTransition = { EnterTransition.None },
+        exitTransition = { ExitTransition.None },
+        popEnterTransition = { EnterTransition.None },
+        popExitTransition = { ExitTransition.None },
+    ) {
         composable(Routes.LOGIN) {
             LoginScreen(graph.session, onSignedIn = { nav.navigate(Tab.HOME.route) { popUpTo(0) } })
         }

@@ -1,9 +1,6 @@
 package dev.megaclient.ui.media
 
 import android.app.Activity
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,8 +35,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
 /**
- * The bar over a photo or video: back, the file's name, download and info. It fades in and out
- * with [visible]; while it's hidden the system bars are hidden too, so the media has the whole
+ * The bar over a photo or video: back, the file's name, download and info. It shows and hides
+ * at once with [visible]; while it's hidden the system bars are hidden too, so the media has the whole
  * screen.
  */
 @Composable
@@ -54,9 +51,9 @@ fun MediaTopBar(
     onFullQuality: (() -> Unit)? = null,
 ) {
     ImmersiveWhileHidden(hidden = !visible)
-    AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut(), modifier = modifier) {
+    if (visible) {
         Row(
-            Modifier
+            modifier
                 .fillMaxWidth()
                 .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent)))
                 .statusBarsPadding()

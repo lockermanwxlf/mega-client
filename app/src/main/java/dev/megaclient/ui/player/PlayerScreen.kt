@@ -76,11 +76,14 @@ fun PlayerScreen(graph: AppGraph, viewModel: PlayerViewModel, onBack: () -> Unit
                     setShowNextButton(true)
                     setShowPreviousButton(true)
                     setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                    setControllerAnimationEnabled(false)
                     setControllerVisibilityListener(
                         PlayerView.ControllerVisibilityListener { controlsVisible = it == View.VISIBLE },
                     )
                 }
             },
+            // Detach at once so the video surface can't outlive the screen.
+            onRelease = { it.player = null },
             modifier = Modifier.fillMaxSize(),
         )
         MediaTopBar(

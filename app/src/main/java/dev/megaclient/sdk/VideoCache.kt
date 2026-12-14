@@ -11,26 +11,76 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.SimpleCache
+import android.net.Uri
+import android.util.Log
 import java.io.File
+import java.util.concurrent.Executors
 import java.util.TreeSet
 
 /**
  * Keeps the bytes of streamed videos and audio on the device, so watching a file again or
  * seeking back to a part already played reads from storage instead of MEGA, and uses no transfer
- * quota. Only the parts that were actually played are kept. Least recently played parts are
- * dropped once the cache passes its limit, which can be changed while the app runs.
+ * quota. What the player loaded ahead but didn't get to is kept too, since it was paid for.
+ * Least recently played parts are dropped once the cache passes its limit, which can be changed
+ * while the app runs.
  */
 @OptIn(UnstableApi::class)
 class VideoCache(context: Context, dir: File, maxBytes: Long) {
     private val evictor = AdjustableLruEvictor(maxBytes)
     private val cache = SimpleCache(dir, evictor, StandaloneDatabaseProvider(context))
 
+    /** Writes bytes the player fetched but didn't read; one at a time, off the player's threads. */
+    private val spillWriter = Executors.newSingleThreadExecutor { Thread(it, "VideoCacheSpill") }
+
     /** Reads `mega://` URIs through the cache, streaming from MEGA what isn't cached. */
     fun dataSourceFactory(sdk: SdkGateway): DataSource.Factory = CacheDataSource.Factory()
         .setCache(cache)
-        .setUpstreamDataSourceFactory(MegaStreamDataSource.Factory(sdk))
+        .setUpstreamDataSourceFactory(MegaStreamDataSource.Factory(sdk) { uri, segments -> keep(uri, segments) })
         // A broken cache shouldn't stop playback: fall back to streaming.
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+    /**
+     * Stores bytes that were fetched ahead of playback but not played, so they aren't fetched,
+     * and paid for in transfer quota, again. Parts already cached are skipped.
+     */
+    private fun keep(uri: Uri, segments: List<Pair<Long, ByteArray>>) {
+        // Same key CacheDataSource uses: the URI, as no custom key is set.
+        val key = uri.toString()
+        spillWriter.execute {
+            for ((position, bytes) in segments) {
+                runCatching { write(key, position, bytes) }.onFailure { Log.w(TAG, "Couldn't keep streamed bytes", it) }
+            }
+        }
+    }
+
+    private fun write(key: String, position: Long, bytes: ByteArray) {
+        var offset = 0
+        var waits = 0
+        while (offset < bytes.size) {
+            val at = position + offset
+            val remaining = (bytes.size - offset).toLong()
+            // The player has just closed its read and may still hold this range for a moment.
+            val span = cache.startReadWriteNonBlocking(key, at, remaining)
+            if (span == null) {
+                if (++waits > MAX_WAITS) return
+                Thread.sleep(WAIT_MS)
+                continue
+            }
+            if (span.isCached) {
+                offset = (span.position + span.length - position).coerceAtLeast(offset + 1L).toInt()
+                continue
+            }
+            try {
+                val length = if (span.isOpenEnded) remaining else minOf(span.length, remaining)
+                val file = cache.startFile(key, at, length)
+                file.outputStream().use { it.write(bytes, offset, length.toInt()) }
+                cache.commitFile(file, length)
+                offset += length.toInt()
+            } finally {
+                cache.releaseHoleSpan(span)
+            }
+        }
+    }
 
     /** Bytes stored now. */
     val size: Long get() = cache.cacheSpace
@@ -39,6 +89,12 @@ class VideoCache(context: Context, dir: File, maxBytes: Long) {
 
     fun clear() {
         for (key in cache.keys.toList()) runCatching { cache.removeResource(key) }
+    }
+
+    private companion object {
+        const val TAG = "VideoCache"
+        const val MAX_WAITS = 40
+        const val WAIT_MS = 50L
     }
 }
 

@@ -30,10 +30,26 @@ import java.util.concurrent.locks.ReentrantLock
  * Seeking closes this source and opens a new one at the new position.
  */
 @OptIn(UnstableApi::class)
-class MegaStreamDataSource(private val sdk: SdkGateway) : BaseDataSource(/* isNetwork = */ true) {
+class MegaStreamDataSource(
+    private val sdk: SdkGateway,
+    private val onUnreadBytes: UnreadBytesHandler?,
+) : BaseDataSource(/* isNetwork = */ true) {
 
-    class Factory(private val sdk: SdkGateway) : DataSource.Factory {
-        override fun createDataSource(): DataSource = MegaStreamDataSource(sdk)
+    /**
+     * Receives the bytes that were fetched ahead but not read when the source closes (the player
+     * stopped or seeked), so they can be kept instead of fetched again. Called on the closing
+     * thread: hand the work off.
+     */
+    fun interface UnreadBytesHandler {
+        /** [segments] are (position in the file, bytes) pairs, for the file at [uri]. */
+        fun onUnreadBytes(uri: Uri, segments: List<Pair<Long, ByteArray>>)
+    }
+
+    class Factory(
+        private val sdk: SdkGateway,
+        private val onUnreadBytes: UnreadBytesHandler? = null,
+    ) : DataSource.Factory {
+        override fun createDataSource(): DataSource = MegaStreamDataSource(sdk, onUnreadBytes)
     }
 
     private val lock = ReentrantLock()
@@ -207,14 +223,34 @@ class MegaStreamDataSource(private val sdk: SdkGateway) : BaseDataSource(/* isNe
 
     override fun close() {
         val pending: List<Chunk>
+        val unread = ArrayList<Pair<Long, ByteArray>>()
         lock.lock()
         try {
             pending = chunks.toList()
+            // The first chunk's pieces start at the read position; later chunks are all unread.
+            var position = readPos
+            for (chunk in pending) {
+                if (chunk !== pending.first()) position = chunk.start
+                val headOffset = if (chunk === pending.first()) chunk.headOffset else 0
+                val size = chunk.pieces.sumOf { it.size } - headOffset
+                if (size > 0 && onUnreadBytes != null) {
+                    val bytes = ByteArray(size)
+                    var at = 0
+                    chunk.pieces.forEachIndexed { i, piece ->
+                        val from = if (i == 0) headOffset else 0
+                        System.arraycopy(piece, from, bytes, at, piece.size - from)
+                        at += piece.size - from
+                    }
+                    unread += position to bytes
+                }
+            }
             chunks.clear()
             requestedEnd = end
         } finally {
             lock.unlock()
         }
+        val closedUri = uri
+        if (closedUri != null && unread.isNotEmpty()) onUnreadBytes?.onUnreadBytes(closedUri, unread)
         for (chunk in pending) {
             chunk.cancelled = true
             if (!chunk.finished && chunk.tag >= 0) sdk.api.cancelTransferByTag(chunk.tag)

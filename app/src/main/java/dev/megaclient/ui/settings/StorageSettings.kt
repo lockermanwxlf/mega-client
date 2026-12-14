@@ -74,8 +74,8 @@ fun StorageSettings(graph: AppGraph) {
     SectionTitle("Storage on this device")
     CacheRow(
         title = "Video cache",
-        detail = "${size(sizes?.video)} of ${size(videoLimit)} · parts of videos you've played, so " +
-            "rewatching or seeking back uses no transfer quota",
+        detail = "${size(sizes?.video)} of ${size(videoLimit)} · the parts of videos already loaded, " +
+            "so rewatching or seeking back uses no transfer quota",
         onClick = { editing = "video" },
         onClear = { clear { graph.videoCache.clear() } },
     )

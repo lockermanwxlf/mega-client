@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -15,10 +16,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,30 +36,34 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import dev.megaclient.AppGraph
-import kotlinx.coroutines.launch
-import java.io.File
 
 /**
- * Shows an image's preview (MEGA's larger rendition, a node attribute fetched outside the
- * transfer queue). Until it arrives, the small thumbnail stands in for it, blurred, with a
- * loading bar; the preview then fades in over it. The thumbnail is usually already cached from
- * the folder list, so something is on screen from the first frame.
+ * Shows an image at full quality: the original file, downloaded once into [AppGraph.originals]
+ * and reused after that. MEGA's preview isn't fetched. While the original downloads, the
+ * thumbnail stands in, blurred, if the folder list already cached it (no extra request).
  */
 @Composable
 fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit) {
     val context = LocalContext.current
-    var thumbnail by remember(handle) { mutableStateOf(graph.thumbnails.cached(handle)) }
-    var preview by remember(handle) { mutableStateOf(graph.previews.cached(handle)) }
-    var previewLookupDone by remember(handle) { mutableStateOf(preview != null) }
-    var previewDrawn by remember(handle) { mutableStateOf(false) }
+    val thumbnail = remember(handle) { graph.thumbnails.cached(handle) }
+    var original by remember(handle) { mutableStateOf(graph.originals.cached(handle)) }
+    var progress by remember(handle) { mutableFloatStateOf(0f) }
+    var error by remember(handle) { mutableStateOf<String?>(null) }
+    var drawn by remember(handle) { mutableStateOf(false) }
+    var attempt by remember(handle) { mutableIntStateOf(0) }
 
-    LaunchedEffect(handle) {
-        if (preview != null) return@LaunchedEffect
+    LaunchedEffect(handle, attempt) {
+        if (original != null) return@LaunchedEffect
+        error = null
         graph.session.awaitReady()
-        if (thumbnail == null) launch { thumbnail = runCatching { graph.thumbnails.get(handle) }.getOrNull() }
-        preview = runCatching { graph.previews.get(handle) }.getOrNull()
-        previewLookupDone = true
+        runCatching { graph.originals.get(handle) { progress = it } }
+            .onSuccess { original = it }
+            .onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                error = "Couldn't load the image: ${e.message ?: e.javaClass.simpleName}"
+            }
     }
 
     var scale by remember { mutableFloatStateOf(1f) }
@@ -65,7 +72,6 @@ fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit) {
         scale = (scale * zoom).coerceIn(1f, 6f)
         offset = if (scale == 1f) Offset.Zero else offset + pan
     }
-    val loadingPreview = !previewDrawn && (!previewLookupDone || preview != null)
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Box(
@@ -74,37 +80,61 @@ fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit) {
                 .transformable(transform)
                 .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
         ) {
-            val standIn = thumbnail
-            if (standIn != null && !previewDrawn) {
+            if (thumbnail != null && !drawn) {
                 AsyncImage(
-                    model = standIn,
+                    model = thumbnail,
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
                     // Blur (Android 12+) makes the upscaled thumbnail read as a placeholder.
-                    modifier = Modifier.fillMaxSize().then(if (loadingPreview) Modifier.blur(6.dp) else Modifier),
+                    modifier = Modifier.fillMaxSize().blur(6.dp),
                 )
             }
-            preview?.let { file ->
+            original?.let { file ->
                 AsyncImage(
-                    model = ImageRequest.Builder(context).data(file).crossfade(250).build(),
+                    model = ImageRequest.Builder(context)
+                        .data(file)
+                        // Sharp when zoomed in, but bounded: a 50-megapixel photo at full size
+                        // would need ~200 MB of memory.
+                        .size(MAX_DIMENSION)
+                        .precision(Precision.INEXACT)
+                        .crossfade(250)
+                        .build(),
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
-                    onSuccess = { previewDrawn = true },
+                    onSuccess = { drawn = true },
+                    onError = { error = "This image format can't be shown" },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
         }
 
+        val message = error
         when {
-            loadingPreview && thumbnail == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-            previewLookupDone && preview == null && thumbnail == null ->
-                Text("No preview available", color = Color.White, modifier = Modifier.align(Alignment.Center))
+            message != null -> Column(
+                Modifier.align(Alignment.Center).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(message, color = Color.White)
+                if (original == null) TextButton(onClick = { attempt++ }) { Text("Retry") }
+            }
+            original == null && thumbnail == null -> Column(
+                Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CircularProgressIndicator()
+                if (progress > 0f) Text("${(progress * 100).toInt()}%", color = Color.White, modifier = Modifier.padding(top = 12.dp))
+            }
         }
-        if (loadingPreview && thumbnail != null) {
-            LinearProgressIndicator(Modifier.fillMaxWidth().statusBarsPadding())
+        if (original == null && thumbnail != null && message == null) {
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.fillMaxWidth().statusBarsPadding(),
+            )
         }
         IconButton(onClick = onBack, modifier = Modifier.statusBarsPadding().padding(4.dp)) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
         }
     }
 }
+
+private const val MAX_DIMENSION = 4096

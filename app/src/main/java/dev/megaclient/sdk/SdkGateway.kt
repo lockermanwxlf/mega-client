@@ -207,38 +207,58 @@ class SdkGateway(context: Context, private val scope: CoroutineScope) {
 
     /**
      * Runs a single transfer started by [start] and suspends until it finishes. Returns the
-     * transfer's node handle: for an upload, the new node. These transfers carry no app data, so
-     * the transfer engine ignores them; use them only for small files the user doesn't track.
+     * transfer's node handle: for an upload, the new node. Cancelling the coroutine cancels the
+     * transfer. [onProgress] gets (bytes done, total bytes) on the SDK thread.
+     *
+     * These transfers carry no app data, so the transfer engine ignores them; use them only for
+     * files the user doesn't track as transfers.
      */
-    suspend fun transfer(start: MegaApiJava.(MegaTransferListenerInterface) -> Unit): Long =
-        suspendCancellableCoroutine { cont ->
-            val listener = object : MegaTransferListenerInterface {
-                override fun onTransferStart(api: MegaApiJava, transfer: MegaTransfer) = Unit
-                override fun onTransferData(api: MegaApiJava, transfer: MegaTransfer, buffer: ByteArray) = true
-                override fun onTransferUpdate(api: MegaApiJava, transfer: MegaTransfer) = Unit
-                override fun onTransferTemporaryError(api: MegaApiJava, transfer: MegaTransfer, e: MegaError) = Unit
-                override fun onFolderTransferUpdate(
-                    api: MegaApiJava,
-                    transfer: MegaTransfer,
-                    stage: Int,
-                    folderCount: Long,
-                    createdFolderCount: Long,
-                    fileCount: Long,
-                    currentFolder: String?,
-                    currentFileLeafName: String?,
-                ) = Unit
+    suspend fun transfer(
+        onProgress: ((Long, Long) -> Unit)? = null,
+        start: MegaApiJava.(MegaTransferListenerInterface) -> Unit,
+    ): Long = suspendCancellableCoroutine { cont ->
+        // The tag is known from the first callback; a cancel before then waits for it.
+        val tag = java.util.concurrent.atomic.AtomicInteger(0)
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val listener = object : MegaTransferListenerInterface {
+            override fun onTransferStart(api: MegaApiJava, transfer: MegaTransfer) {
+                tag.set(transfer.tag)
+                if (cancelled.get()) api.cancelTransferByTag(transfer.tag)
+            }
 
-                override fun onTransferFinish(api: MegaApiJava, transfer: MegaTransfer, e: MegaError) {
-                    if (!cont.isActive) return
-                    if (e.errorCode == MegaError.API_OK) {
-                        cont.resume(transfer.nodeHandle)
-                    } else {
-                        cont.resumeWithException(SdkException(e.errorCode, e.errorString ?: "Transfer failed"))
-                    }
+            override fun onTransferData(api: MegaApiJava, transfer: MegaTransfer, buffer: ByteArray) = true
+
+            override fun onTransferUpdate(api: MegaApiJava, transfer: MegaTransfer) {
+                onProgress?.invoke(transfer.transferredBytes, transfer.totalBytes)
+            }
+
+            override fun onTransferTemporaryError(api: MegaApiJava, transfer: MegaTransfer, e: MegaError) = Unit
+            override fun onFolderTransferUpdate(
+                api: MegaApiJava,
+                transfer: MegaTransfer,
+                stage: Int,
+                folderCount: Long,
+                createdFolderCount: Long,
+                fileCount: Long,
+                currentFolder: String?,
+                currentFileLeafName: String?,
+            ) = Unit
+
+            override fun onTransferFinish(api: MegaApiJava, transfer: MegaTransfer, e: MegaError) {
+                if (!cont.isActive) return
+                if (e.errorCode == MegaError.API_OK) {
+                    cont.resume(transfer.nodeHandle)
+                } else {
+                    cont.resumeWithException(SdkException(e.errorCode, e.errorString ?: "Transfer failed"))
                 }
             }
-            api.start(listener)
         }
+        cont.invokeOnCancellation {
+            cancelled.set(true)
+            tag.get().takeIf { it != 0 }?.let { api.cancelTransferByTag(it) }
+        }
+        api.start(listener)
+    }
 
     /** [request] for calls whose result is only success or failure. */
     suspend fun call(start: MegaApiJava.(MegaRequestListenerInterface) -> Unit) =

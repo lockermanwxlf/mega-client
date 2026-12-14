@@ -5,6 +5,7 @@ import dev.megaclient.data.SnapshotCache
 import dev.megaclient.notes.NoteToSelf
 import dev.megaclient.recents.Recents
 import dev.megaclient.sdk.NodeAttributeLoader
+import dev.megaclient.sdk.OriginalFiles
 import dev.megaclient.sdk.SdkGateway
 import dev.megaclient.session.SessionManager
 import dev.megaclient.transfers.TransferEngine
@@ -23,7 +24,7 @@ class AppGraph(app: Application) {
     val snapshots = SnapshotCache(File(app.filesDir, "snapshots"))
     val session = SessionManager(app, sdk, snapshots, scope)
     val thumbnails = NodeAttributeLoader(sdk, scope, File(app.cacheDir, "thumbnails"), NodeAttributeLoader.Kind.THUMBNAIL, concurrency = 6)
-    val previews = NodeAttributeLoader(sdk, scope, File(app.cacheDir, "previews"), NodeAttributeLoader.Kind.PREVIEW, concurrency = 2)
+    val originals = OriginalFiles(sdk, File(app.cacheDir, "originals"))
     val settings = Settings(app)
     val updater = Updater(app, settings, scope)
     val transfers = TransferEngine(app, sdk, session, settings, scope)
@@ -36,7 +37,7 @@ class AppGraph(app: Application) {
         recents.clear()
         notes.clear()
         thumbnails.clear()
-        previews.clear()
+        originals.clear()
     }
 }
 

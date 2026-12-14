@@ -2,6 +2,8 @@ package dev.megaclient.transfers
 
 import android.content.Context
 import android.util.Log
+import dev.megaclient.settings.ExistingFileAction
+import dev.megaclient.settings.Settings
 import dev.megaclient.sdk.SdkException
 import dev.megaclient.sdk.SdkGateway
 import dev.megaclient.session.SessionManager
@@ -50,6 +52,7 @@ data class BatchView(
     val totalFiles: Long,
     val doneFiles: Long,
     val failedFiles: Long,
+    val skippedFiles: Long,
     val totalBytes: Long,
     val doneBytes: Long,
     val bytesPerSecond: Long,
@@ -96,6 +99,7 @@ class TransferEngine(
     private val context: Context,
     private val sdk: SdkGateway,
     private val session: SessionManager,
+    private val settings: Settings,
     private val scope: CoroutineScope,
 ) {
     private val store = BatchStore(File(context.filesDir, "transfers"))
@@ -255,6 +259,7 @@ class TransferEngine(
             title = title,
             sources = handles.map { it.toString() },
             target = localDir,
+            existingFiles = settings.existingFiles.value,
         ),
     )
 
@@ -438,6 +443,25 @@ class TransferEngine(
         val record = batch.record
         val rootDir = File(record.target).apply { mkdirs() }
         val plan = PlanWriter(store.planFile(record.id), store)
+        val skipExisting = record.existingFiles == ExistingFileAction.SKIP
+        var skippedFiles = 0L
+        var skippedBytes = 0L
+
+        fun addFile(node: MegaNode, dir: File) {
+            // Same name and size counts as already downloaded. Checking here, rather than with
+            // the SDK's fingerprint check, also catches copies whose modification time differs
+            // (downloaded by another app, or copied from elsewhere).
+            if (skipExisting) {
+                val local = File(dir, safeName(node.name))
+                if (local.isFile && local.length() == node.size) {
+                    skippedFiles++
+                    skippedBytes += node.size
+                    return
+                }
+            }
+            plan.add(PlanEntry(node.handle.toString(), dir.path, node.size))
+        }
+
         try {
             val folders = ArrayDeque<Pair<Long, File>>()
             for (source in record.sources) {
@@ -445,7 +469,7 @@ class TransferEngine(
                 if (node.isFolder) {
                     folders += node.handle to File(rootDir, safeName(node.name))
                 } else {
-                    plan.add(PlanEntry(node.handle.toString(), rootDir.path, node.size))
+                    addFile(node, rootDir)
                 }
             }
             while (folders.isNotEmpty()) {
@@ -463,19 +487,27 @@ class TransferEngine(
                         if (child.isFolder) {
                             folders += child.handle to File(localDir, safeName(child.name))
                         } else {
-                            plan.add(PlanEntry(child.handle.toString(), localDir.path, child.size))
+                            addFile(child, localDir)
                         }
                     }
                     if (page.size < LIST_PAGE) break
                     offset += LIST_PAGE
                 }
-                batch.detail = "Scanning · ${plan.files} files found"
+                batch.detail = buildString {
+                    append("Scanning · ${plan.files} files to download")
+                    if (skippedFiles > 0) append(" · $skippedFiles already downloaded")
+                }
                 dirty = true
             }
         } finally {
             plan.close()
         }
-        batch.record = batch.record.copy(totalFiles = plan.files, totalBytes = plan.bytes)
+        batch.record = batch.record.copy(
+            totalFiles = plan.files,
+            totalBytes = plan.bytes,
+            skippedFiles = skippedFiles,
+            skippedBytes = skippedBytes,
+        )
     }
 
     // ---- Feeding the SDK --------------------------------------------------------------------
@@ -549,9 +581,20 @@ class TransferEngine(
                 }
                 api.startUpload(entry.src, node, batch.token, options)
             } else {
+                // A full file path (no trailing separator) saves under exactly the name the
+                // preparation step checked.
+                val (check, resolution) = when (batch.record.existingFiles) {
+                    // Only files that differ get here; keep the local one and save a numbered copy.
+                    ExistingFileAction.SKIP ->
+                        MegaTransfer.COLLISION_CHECK_FINGERPRINT to MegaTransfer.COLLISION_RESOLUTION_NEW_WITH_N
+                    ExistingFileAction.REPLACE ->
+                        MegaTransfer.COLLISION_CHECK_FINGERPRINT to MegaTransfer.COLLISION_RESOLUTION_OVERWRITE
+                    ExistingFileAction.KEEP_BOTH ->
+                        MegaTransfer.COLLISION_CHECK_ASSUMEDIFFERENT to MegaTransfer.COLLISION_RESOLUTION_NEW_WITH_N
+                }
                 api.startDownload(
-                    node, entry.dst + File.separator, null, batch.appData, false, batch.token,
-                    MegaTransfer.COLLISION_CHECK_FINGERPRINT, MegaTransfer.COLLISION_RESOLUTION_NEW_WITH_N,
+                    node, File(entry.dst, safeName(node.name)).path, null, batch.appData, false, batch.token,
+                    check, resolution,
                 )
             }
         }
@@ -608,6 +651,7 @@ class TransferEngine(
                 totalFiles = record.totalFiles,
                 doneFiles = batch.completed.get(),
                 failedFiles = batch.failed.get(),
+                skippedFiles = record.skippedFiles,
                 totalBytes = record.totalBytes,
                 doneBytes = batch.completedBytes.get() + batchLive.sumOf { it.second.transferred },
                 bytesPerSecond = batchLive.sumOf { it.second.bytesPerSecond },
@@ -624,6 +668,7 @@ class TransferEngine(
                 totalFiles = record.totalFiles,
                 doneFiles = record.completedFiles,
                 failedFiles = record.failedFiles,
+                skippedFiles = record.skippedFiles,
                 totalBytes = record.totalBytes,
                 doneBytes = record.completedBytes,
                 bytesPerSecond = 0,

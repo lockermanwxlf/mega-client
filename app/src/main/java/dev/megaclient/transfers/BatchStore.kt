@@ -1,5 +1,6 @@
 package dev.megaclient.transfers
 
+import dev.megaclient.settings.ExistingFileAction
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -36,6 +37,8 @@ data class BatchRecord(
     /** Upload: remote parent handle. Download: local directory. */
     val target: String,
     val temporarySources: Boolean = false,
+    /** Download only: what to do about files already in the destination (fixed at creation). */
+    val existingFiles: ExistingFileAction = ExistingFileAction.SKIP,
     val phase: BatchPhase = BatchPhase.PREPARING,
     val totalFiles: Long = 0,
     val totalBytes: Long = 0,
@@ -44,6 +47,9 @@ data class BatchRecord(
     val completedFiles: Long = 0,
     val failedFiles: Long = 0,
     val completedBytes: Long = 0,
+    /** Download only: files left out because an identical copy was already there. */
+    val skippedFiles: Long = 0,
+    val skippedBytes: Long = 0,
     val error: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val finishedAt: Long? = null,

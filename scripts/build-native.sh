@@ -99,8 +99,17 @@ for abi in ${BUILD_ABIS}; do
         *) echo "Unsupported ABI: ${abi}" >&2; exit 1 ;;
     esac
 
+    # CMake caches library locations, so a build folder last configured for other triplets
+    # (or by an older version of this script) is configured from scratch. The stamp is only
+    # written after a successful configure, so a failed attempt can't leave it looking current.
+    stamp="${build_dir}/.mega-client-triplets"
+    fresh=()
+    if [[ -f "${build_dir}/CMakeCache.txt" && "$(cat "${stamp}" 2>/dev/null)" != "${triplet} ${host_triplet}" ]]; then
+        fresh=(--fresh)
+    fi
+
     echo "Configuring MEGA SDK for ${abi}"
-    cmake -S "${SDK_DIR}" --preset mega-android \
+    cmake "${fresh[@]}" -S "${SDK_DIR}" --preset mega-android \
         -B "${build_dir}" \
         -DVCPKG_ROOT="${VCPKG_ROOT}" \
         -DVCPKG_OVERLAY_TRIPLETS="${TRIPLET_DIR}" \
@@ -111,6 +120,7 @@ for abi in ${BUILD_ABIS}; do
         -DANDROID_ABI="${abi}" \
         -DENABLE_SDKLIB_EXAMPLES=OFF \
         -DENABLE_SDKLIB_TESTS=OFF
+    echo "${triplet} ${host_triplet}" > "${stamp}"
 
     echo "Building MEGA SDK for ${abi}"
     cmake --build "${build_dir}" --target SDKJavaBindings --parallel "${jobs}"

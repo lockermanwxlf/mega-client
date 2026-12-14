@@ -10,6 +10,7 @@ import dev.megaclient.transfers.TransferEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import dev.megaclient.settings.Settings
 import java.io.File
 
 /** Process-wide singletons, built once in [MegaClientApp]. */
@@ -21,7 +22,8 @@ class AppGraph(app: Application) {
     val session = SessionManager(app, sdk, snapshots, streaming, scope)
     val thumbnails = NodeAttributeLoader(sdk, scope, File(app.cacheDir, "thumbnails"), NodeAttributeLoader.Kind.THUMBNAIL, concurrency = 6)
     val previews = NodeAttributeLoader(sdk, scope, File(app.cacheDir, "previews"), NodeAttributeLoader.Kind.PREVIEW, concurrency = 2)
-    val transfers = TransferEngine(app, sdk, session, scope)
+    val settings = Settings(app)
+    val transfers = TransferEngine(app, sdk, session, settings, scope)
 
     suspend fun signOut() {
         transfers.clearAll()

@@ -110,9 +110,17 @@ private fun BatchItem(batch: BatchView, onCancel: () -> Unit) {
                     append("${batch.doneFiles} / ${batch.totalFiles} files · ${size(batch.doneBytes)} of ${size(batch.totalBytes)}")
                     if (batch.bytesPerSecond > 0) append(" · ${size(batch.bytesPerSecond)}/s")
                     if (batch.failedFiles > 0) append(" · ${batch.failedFiles} failed")
+                    if (batch.skippedFiles > 0) append(" · ${batch.skippedFiles} already downloaded")
                 }
-                BatchPhase.DONE -> "Done · ${batch.doneFiles} files · ${size(batch.doneBytes)}" +
-                    (batch.error?.let { " · $it" } ?: "")
+                BatchPhase.DONE -> when {
+                    batch.totalFiles == 0L && batch.skippedFiles > 0 ->
+                        "Already downloaded · ${batch.skippedFiles} " + if (batch.skippedFiles == 1L) "file" else "files"
+                    else -> buildString {
+                        append("Done · ${batch.doneFiles} files · ${size(batch.doneBytes)}")
+                        if (batch.skippedFiles > 0) append(" · ${batch.skippedFiles} already downloaded, skipped")
+                        batch.error?.let { append(" · $it") }
+                    }
+                }
                 BatchPhase.CANCELLED -> "Cancelled"
                 BatchPhase.FAILED -> "Failed" + (batch.error?.let { ": $it" } ?: "")
             }

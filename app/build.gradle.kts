@@ -46,7 +46,11 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8 removes unused code (mostly Compose and its icon set); names are kept so
+            // crash traces stay readable. See proguard-rules.pro.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
@@ -73,7 +77,9 @@ android {
     }
 
     packaging {
-        jniLibs.useLegacyPackaging = false
+        // Store libmega.so compressed (about 32 MB down to about 12 MB per ABI). Android
+        // extracts it once at install instead of loading it straight from the APK.
+        jniLibs.useLegacyPackaging = true
     }
 }
 

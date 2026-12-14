@@ -31,6 +31,7 @@ import dev.megaclient.ui.image.ImageScreen
 import dev.megaclient.ui.login.LoginScreen
 import dev.megaclient.ui.player.PlayerScreen
 import dev.megaclient.ui.player.PlayerViewModel
+import dev.megaclient.ui.settings.SettingsScreen
 import dev.megaclient.ui.transfers.TransfersScreen
 import kotlinx.coroutines.launch
 
@@ -64,6 +65,7 @@ private object Routes {
     const val TRANSFERS = "transfers"
     const val PLAYER = "player/{handle}/{parent}"
     const val IMAGE = "image/{handle}"
+    const val SETTINGS = "settings"
 
     fun drive(handle: Long) = "drive/$handle"
     fun player(handle: Long, parent: Long) = "player/$handle/$parent"
@@ -101,8 +103,12 @@ private fun AppNavigation(graph: AppGraph) {
                 onOpenVideo = { h, parent -> nav.navigate(Routes.player(h, parent)) },
                 onOpenImage = { nav.navigate(Routes.image(it)) },
                 onOpenTransfers = { nav.navigate(Routes.TRANSFERS) },
+                onOpenSettings = { nav.navigate(Routes.SETTINGS) },
                 onSignOut = { scope.launch { graph.signOut() } },
             )
+        }
+        composable(Routes.SETTINGS) {
+            SettingsScreen(graph.settings, onBack = { nav.popBackStack() })
         }
         composable(Routes.TRANSFERS) {
             TransfersScreen(graph.transfers, onBack = { nav.popBackStack() })

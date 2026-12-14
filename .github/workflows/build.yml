@@ -1,7 +1,9 @@
 name: Build and release
 
-# Every push and pull request builds the APKs. Pushing a v* tag also publishes them as a
-# GitHub Release, signed with the release key from repository secrets.
+# Every push and pull request builds the APKs. Pushes to this repository are signed with the
+# release key from repository secrets (pull requests from forks can't read them, so theirs are
+# debug-signed). Pushing to main replaces the rolling "dev" pre-release, for installing test
+# builds on a phone; pushing a v* tag publishes a versioned GitHub Release.
 
 on:
   push:
@@ -156,18 +158,22 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             name="${GITHUB_REF_NAME#v}"
           else
-            name="0.0.0-${GITHUB_SHA::7}"
+            name="dev-${GITHUB_SHA::7}"
           fi
           echo "name=${name}" >> "$GITHUB_OUTPUT"
 
       - name: Set up release signing
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name != 'pull_request'
         env:
           KEYSTORE_BASE64: ${{ secrets.MEGA_CLIENT_KEYSTORE_BASE64 }}
         run: |
           if [[ -z "$KEYSTORE_BASE64" ]]; then
-            echo "::error::MEGA_CLIENT_KEYSTORE_BASE64 is not set; see README.md, Releases."
-            exit 1
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "::error::MEGA_CLIENT_KEYSTORE_BASE64 is not set; see README.md, CI and releases."
+              exit 1
+            fi
+            echo "::warning::No release key in secrets; this build is debug-signed."
+            exit 0
           fi
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
           echo "MEGA_CLIENT_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
@@ -199,6 +205,16 @@ jobs:
         with:
           name: apks
           path: dist/*
+
+      - name: Publish dev pre-release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete dev --cleanup-tag --yes || true
+          gh release create dev dist/* --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "Development build (${GITHUB_SHA::7})" \
+            --notes "Latest build of main, commit ${GITHUB_SHA}. Replaced on every push. Signed with the release key, so it installs over (and is replaced by) tagged releases. For phones, download the arm64-v8a APK."
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')

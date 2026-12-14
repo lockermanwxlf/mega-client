@@ -89,6 +89,7 @@ fun DriveScreen(
     onOpenVideo: (handle: Long, parent: Long) -> Unit,
     onOpenImage: (Long) -> Unit,
     onOpenTransfers: () -> Unit,
+    onOpenSettings: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -181,6 +182,10 @@ fun DriveScreen(
                                     context.startActivity(Storage.allFilesAccessIntent(context))
                                 })
                             }
+                            DropdownMenuItem(text = { Text("Settings") }, onClick = {
+                                menuOpen = false
+                                onOpenSettings()
+                            })
                             DropdownMenuItem(text = { Text("Sign out") }, onClick = {
                                 menuOpen = false
                                 onSignOut()

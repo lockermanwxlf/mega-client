@@ -34,7 +34,7 @@ Folder uploads and downloads need "All files access", which the app asks for whe
 
 ## CI and releases
 
-`.github/workflows/build.yml` builds the APKs on every push and pull request. Pushing a `v*` tag also publishes them as a GitHub Release: one APK per CPU type plus a universal one, with a `SHA256SUMS` file.
+`.github/workflows/build.yml` builds the APKs on every push and pull request: one APK per CPU type plus a universal one, with a `SHA256SUMS` file. Every push to `main` replaces the **Development build** pre-release (tag `dev`), for installing the latest build on a phone. Pushing a `v*` tag publishes a versioned GitHub Release.
 
 The SDK is built for each CPU type in a separate parallel job. Two caches keep this fast:
 
@@ -53,7 +53,7 @@ keytool -genkeypair -v -keystore mega-client-release.jks -alias mega-client -key
 base64 -i mega-client-release.jks | gh secret set MEGA_CLIENT_KEYSTORE_BASE64
 ```
 
-Also set `MEGA_CLIENT_KEYSTORE_PASSWORD`, `MEGA_CLIENT_KEY_ALIAS` (`mega-client` above) and `MEGA_CLIENT_KEY_PASSWORD` with `gh secret set <name>`, which prompts for the value. Builds that aren't tagged are signed with a throwaway debug key.
+Also set `MEGA_CLIENT_KEYSTORE_PASSWORD`, `MEGA_CLIENT_KEY_ALIAS` (`mega-client` above) and `MEGA_CLIENT_KEY_PASSWORD` with `gh secret set <name>`, which prompts for the value. Pushes to this repository are signed with this key; pull requests from forks can't read secrets, so their builds are signed with a throwaway debug key.
 
 ## Layout
 

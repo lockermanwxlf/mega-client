@@ -43,6 +43,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -62,6 +68,7 @@ import dev.megaclient.AppGraph
 import dev.megaclient.recents.RecentBucket
 import dev.megaclient.sdk.FileKind
 import dev.megaclient.sdk.NodeAttributeLoader
+import dev.megaclient.sdk.PreviewQueue
 import dev.megaclient.sdk.NodeRow
 import dev.megaclient.session.SessionState
 import dev.megaclient.ui.common.AppOverflowMenu
@@ -152,6 +159,7 @@ fun HomeScreen(
                         buckets = buckets,
                         expanded = expanded,
                         thumbnails = graph.thumbnails,
+                        previews = graph.previews,
                         onToggle = { id -> expanded = if (id in expanded) expanded - id else expanded + id },
                         onOpenFolder = onOpenFolder,
                         onOpen = ::open,
@@ -180,6 +188,7 @@ private fun RecentsList(
     buckets: List<RecentBucket>,
     expanded: Set<String>,
     thumbnails: NodeAttributeLoader,
+    previews: PreviewQueue,
     onToggle: (String) -> Unit,
     onOpenFolder: (Long) -> Unit,
     onOpen: (RecentBucket, NodeRow) -> Unit,
@@ -187,7 +196,9 @@ private fun RecentsList(
     val context = LocalContext.current
     // Day headers between buckets from different days.
     val days = buckets.map { dayLabel(it.timestamp, context) }
-    LazyColumn(Modifier.fillMaxSize()) {
+    val listState = rememberLazyListState()
+    PrefetchPreviews(previews, listState, buckets)
+    LazyColumn(Modifier.fillMaxSize(), state = listState) {
         buckets.forEachIndexed { index, bucket ->
             if (index == 0 || days[index] != days[index - 1]) {
                 item(key = "day-${days[index]}-$index") {
@@ -212,6 +223,34 @@ private fun RecentsList(
         }
     }
 }
+
+/** Fetches previews of the photos in the buckets on screen, then the next few, so they open sharp. */
+@Composable
+private fun PrefetchPreviews(previews: PreviewQueue, listState: LazyListState, buckets: List<RecentBucket>) {
+    val owner = remember { Any() }
+    DisposableEffect(owner) { onDispose { previews.drop(owner) } }
+    LaunchedEffect(listState, buckets) {
+        val index = buckets.withIndex().associate { (i, b) -> b.id to i }
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { index[it.key] } }
+            .distinctUntilChanged()
+            .collect { visible ->
+                val first = visible.minOrNull() ?: 0
+                val last = visible.maxOrNull() ?: -1
+                val order = buckets.subList(first.coerceAtMost(buckets.size), (last + 1 + PREFETCH_BUCKETS_AHEAD).coerceAtMost(buckets.size))
+                previews.want(
+                    owner,
+                    PreviewQueue.LIST,
+                    order.flatMap { it.files }
+                        .filter { it.kind == FileKind.IMAGE && it.hasPreview }
+                        .take(PREFETCH_MAX)
+                        .map { it.handle },
+                )
+            }
+    }
+}
+
+private const val PREFETCH_BUCKETS_AHEAD = 2
+private const val PREFETCH_MAX = 60
 
 @Composable
 private fun Bucket(

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Hd
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,6 +50,8 @@ fun MediaTopBar(
     onDownload: (() -> Unit)?,
     onInfo: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    /** Shown when the photo on screen is a preview and its original isn't loaded automatically. */
+    onFullQuality: (() -> Unit)? = null,
 ) {
     ImmersiveWhileHidden(hidden = !visible)
     AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut(), modifier = modifier) {
@@ -72,6 +75,9 @@ fun MediaTopBar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
             )
+            if (onFullQuality != null) {
+                IconButton(onClick = onFullQuality) { Icon(Icons.Outlined.Hd, "Load full quality", tint = Color.White) }
+            }
             if (onDownload != null) {
                 IconButton(onClick = onDownload) { Icon(Icons.Outlined.Download, "Download", tint = Color.White) }
             }

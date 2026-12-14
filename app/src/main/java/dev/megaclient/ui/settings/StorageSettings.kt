@@ -43,7 +43,7 @@ private const val GB = 1000 * MB
 private val videoLimits = listOf(500 * MB, 1 * GB, 2 * GB, 5 * GB, 10 * GB, 20 * GB)
 private val photoLimits = listOf(250 * MB, 500 * MB, 1 * GB, 2 * GB, 5 * GB)
 
-private data class CacheSizes(val video: Long, val photos: Long, val thumbnails: Long)
+private data class CacheSizes(val video: Long, val photos: Long, val previews: Long, val thumbnails: Long)
 
 /** Space used by the app's caches, their limits, and buttons to empty them. */
 @Composable
@@ -58,7 +58,7 @@ fun StorageSettings(graph: AppGraph) {
 
     LaunchedEffect(refresh, videoLimit, photoLimit) {
         sizes = withContext(Dispatchers.IO) {
-            CacheSizes(graph.videoCache.size, graph.originals.size(), graph.thumbnails.size())
+            CacheSizes(graph.videoCache.size, graph.originals.size(), graph.previewsSize(), graph.thumbnails.size())
         }
     }
 
@@ -85,6 +85,13 @@ fun StorageSettings(graph: AppGraph) {
             "them again uses no transfer quota",
         onClick = { editing = "photos" },
         onClear = { clear { graph.originals.clear() } },
+    )
+    CacheRow(
+        title = "Previews",
+        detail = "${size(sizes?.previews)} · photos at screen size, fetched ahead; the oldest are " +
+            "removed past 500 MB",
+        onClick = null,
+        onClear = { clear { graph.clearPreviews() } },
     )
     CacheRow(
         title = "Thumbnails",
@@ -147,7 +154,7 @@ fun TransferQuotaSettings(graph: AppGraph) {
                 )
             }
             Text(
-                "Downloads, streaming and full-quality photos all count. Tap to refresh.",
+                "Downloads, streaming and full-quality photos count; previews and thumbnails don't. Tap to refresh.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

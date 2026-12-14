@@ -17,6 +17,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -38,7 +39,9 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.megaclient.AppGraph
+import dev.megaclient.sdk.PreviewQueue
 import dev.megaclient.ui.common.rememberDownloader
 import dev.megaclient.ui.media.MediaDetails
 import dev.megaclient.ui.media.MediaInfoSheet
@@ -53,10 +56,12 @@ import nz.mega.sdk.MegaSearchPage
 private data class Photo(val handle: Long, val name: String)
 
 /**
- * Photos at full quality, swiping left and right through the folder's photos in the drive's
- * sort order. A photo's original is downloaded once into [AppGraph.originals] and only when the
- * pager settles on it, so swiping past photos costs no transfer quota. While it downloads, its
- * thumbnail stands in, blurred.
+ * Photos, swiping left and right through the folder's photos in the drive's sort order. Each
+ * photo shows the best image it has: its thumbnail (blurred), then its preview, then the
+ * original. Previews are fetched for the photos a few swipes either way; they don't count toward
+ * transfer quota. The original, which does, is downloaded once into [AppGraph.originals], only
+ * when the pager settles on the photo, and only if the connection's settings allow it (the HD
+ * button loads it otherwise).
  */
 @Composable
 fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder: (Long) -> Unit) {
@@ -68,6 +73,19 @@ fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder:
     var details by remember { mutableStateOf<MediaDetails?>(null) }
     // Swiping to the next photo is off while the current one is zoomed in, so a drag pans it.
     var zoomed by remember { mutableStateOf(false) }
+    val policy by graph.mediaPolicy.collectAsStateWithLifecycle()
+    // Photos whose original the user asked for while full quality is off.
+    var requested by remember { mutableStateOf(setOf<Long>()) }
+
+    // Previews for the photos a few swipes either way.
+    val prefetchOwner = remember { Any() }
+    DisposableEffect(prefetchOwner) { onDispose { graph.previews.drop(prefetchOwner) } }
+    LaunchedEffect(photos, pager.currentPage) {
+        val page = pager.currentPage
+        val near = (1..NEIGHBOURS).flatMap { listOf(page + it, page - it) }
+            .mapNotNull { photos.getOrNull(it)?.handle }
+        graph.previews.want(prefetchOwner, PreviewQueue.NEAR, near)
+    }
 
     LaunchedEffect(handle) {
         graph.session.awaitReady()
@@ -101,6 +119,7 @@ fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder:
                 handle = photos[page].handle,
                 // Only the photo the pager has settled on downloads its original.
                 active = pager.settledPage == page,
+                fullQuality = policy.fullQuality || photos[page].handle in requested,
                 onTap = { chromeVisible = !chromeVisible },
                 onZoomed = { if (pager.currentPage == page) zoomed = it },
             )
@@ -112,6 +131,11 @@ fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder:
             onBack = onBack,
             onDownload = { download(current.handle, current.name) },
             onInfo = { showInfo = true },
+            onFullQuality = if (!policy.fullQuality && current.handle !in requested &&
+                graph.originals.cached(current.handle) == null
+            ) {
+                { requested = requested + current.handle }
+            } else null,
         )
         if (showInfo) {
             MediaInfoSheet(details, onDismiss = { showInfo = false }, onOpenFolder = {
@@ -127,25 +151,34 @@ private fun PhotoPage(
     graph: AppGraph,
     handle: Long,
     active: Boolean,
+    fullQuality: Boolean,
     onTap: () -> Unit,
     onZoomed: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     var thumbnail by remember(handle) { mutableStateOf(graph.thumbnails.cached(handle)) }
+    var preview by remember(handle) { mutableStateOf(graph.previews.cached(handle)) }
     var original by remember(handle) { mutableStateOf(graph.originals.cached(handle)) }
     var progress by remember(handle) { mutableFloatStateOf(0f) }
     var error by remember(handle) { mutableStateOf<String?>(null) }
     var drawn by remember(handle) { mutableStateOf(false) }
+    var previewDrawn by remember(handle) { mutableStateOf(false) }
     var attempt by remember(handle) { mutableIntStateOf(0) }
 
     LaunchedEffect(handle) {
-        if (thumbnail != null || original != null) return@LaunchedEffect
+        if (thumbnail != null || preview != null || original != null) return@LaunchedEffect
         graph.session.awaitReady()
         thumbnail = runCatching { graph.thumbnails.get(handle) }.getOrNull()
     }
+    // The photo on screen jumps the preview queue.
+    LaunchedEffect(handle, active) {
+        if (preview != null || original != null) return@LaunchedEffect
+        graph.session.awaitReady()
+        preview = graph.previews.get(handle, if (active) PreviewQueue.NOW else PreviewQueue.NEAR)
+    }
     // Leaving the photo before its original arrives cancels the download.
-    LaunchedEffect(handle, active, attempt) {
-        if (!active || original != null) return@LaunchedEffect
+    LaunchedEffect(handle, active, fullQuality, attempt) {
+        if (!active || !fullQuality || original != null) return@LaunchedEffect
         error = null
         graph.session.awaitReady()
         runCatching { graph.originals.get(handle) { progress = it } }
@@ -181,13 +214,23 @@ private fun PhotoPage(
                 .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
         ) {
             val standIn = thumbnail
-            if (standIn != null && !drawn) {
+            if (standIn != null && !drawn && !previewDrawn) {
                 AsyncImage(
                     model = standIn,
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
                     // Blur (Android 12+) makes the upscaled thumbnail read as a placeholder.
                     modifier = Modifier.fillMaxSize().blur(6.dp),
+                )
+            }
+            val shownPreview = preview
+            if (shownPreview != null && !drawn) {
+                AsyncImage(
+                    model = shownPreview,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    onSuccess = { previewDrawn = true },
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
             original?.let { file ->
@@ -218,7 +261,7 @@ private fun PhotoPage(
                 Text(message, color = Color.White)
                 if (original == null) TextButton(onClick = { attempt++ }) { Text("Retry") }
             }
-            original == null && thumbnail == null -> Column(
+            original == null && preview == null && thumbnail == null -> Column(
                 Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -228,7 +271,7 @@ private fun PhotoPage(
                 }
             }
         }
-        if (active && original == null && thumbnail != null && message == null) {
+        if (active && fullQuality && original == null && (thumbnail != null || preview != null) && message == null) {
             LinearProgressIndicator(
                 progress = { progress },
                 modifier = Modifier.fillMaxWidth().statusBarsPadding(),
@@ -252,4 +295,5 @@ private suspend fun siblingPhotos(graph: AppGraph, handle: Long): List<Photo> {
 }
 
 private const val MAX_DIMENSION = 4096
+private const val NEIGHBOURS = 3
 private const val MAX_PHOTOS = 5000L

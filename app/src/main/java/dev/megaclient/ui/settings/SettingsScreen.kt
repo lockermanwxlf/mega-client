@@ -120,6 +120,7 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
                     }
                 }
             }
+            PhotoSettings(graph)
             StorageSettings(graph)
             TransferQuotaSettings(graph)
             Text(

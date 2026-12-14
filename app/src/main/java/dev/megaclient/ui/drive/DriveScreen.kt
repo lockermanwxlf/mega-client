@@ -47,6 +47,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -66,6 +68,7 @@ import coil.compose.AsyncImage
 import dev.megaclient.AppGraph
 import dev.megaclient.sdk.FileKind
 import dev.megaclient.sdk.NodeAttributeLoader
+import dev.megaclient.sdk.PreviewQueue
 import dev.megaclient.sdk.NodeRow
 import dev.megaclient.session.SessionState
 import dev.megaclient.ui.common.AppOverflowMenu
@@ -157,6 +160,7 @@ fun DriveScreen(
                         rows = state.rows,
                         loadingMore = state.loadingMore,
                         thumbnails = graph.thumbnails,
+                        previews = graph.previews,
                         onLoadMore = viewModel::loadMore,
                         onClick = { row ->
                             when (row.kind) {
@@ -213,6 +217,7 @@ private fun NodeList(
     rows: List<NodeRow>,
     loadingMore: Boolean,
     thumbnails: NodeAttributeLoader,
+    previews: PreviewQueue,
     onLoadMore: () -> Unit,
     onClick: (NodeRow) -> Unit,
     onDownload: (NodeRow) -> Unit,
@@ -223,6 +228,7 @@ private fun NodeList(
             .distinctUntilChanged()
             .collect { last -> if (last >= rows.size - LOAD_MORE_THRESHOLD) onLoadMore() }
     }
+    PrefetchPreviews(previews, listState, rows)
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
         items(rows, key = { it.handle }) { row ->
             var rowMenu by remember { mutableStateOf(false) }
@@ -258,6 +264,28 @@ private fun NodeList(
         }
     }
 }
+
+/** Fetches previews of the photos on screen, then those just below and above, so they open sharp. */
+@Composable
+private fun PrefetchPreviews(previews: PreviewQueue, listState: LazyListState, rows: List<NodeRow>) {
+    val owner = remember { Any() }
+    DisposableEffect(owner) { onDispose { previews.drop(owner) } }
+    LaunchedEffect(listState, rows) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.layoutInfo.visibleItemsInfo.size }
+            .distinctUntilChanged()
+            .collect { (first, count) ->
+                val start = first.coerceAtMost(rows.size)
+                val end = (first + count).coerceAtMost(rows.size)
+                val order = rows.subList(start, end) +
+                    rows.subList(end, (end + PREFETCH_AHEAD).coerceAtMost(rows.size)) +
+                    rows.subList((start - PREFETCH_BEHIND).coerceAtLeast(0), start).asReversed()
+                previews.want(owner, PreviewQueue.LIST, order.filter { it.kind == FileKind.IMAGE && it.hasPreview }.map { it.handle })
+            }
+    }
+}
+
+private const val PREFETCH_AHEAD = 30
+private const val PREFETCH_BEHIND = 10
 
 @Composable
 private fun subtitle(row: NodeRow): String {

@@ -44,6 +44,16 @@ data class SortOrder(val by: SortField = SortField.NAME, val descending: Boolean
 @Serializable
 data class RecentsTab(val handle: Long, val name: String)
 
+/** The kind of connection the device is using, for the photo and preview settings. */
+enum class Network(val label: String) { WIFI("Wi-Fi"), MOBILE("Mobile data") }
+
+/**
+ * How photos load on one kind of connection. [previews] turns preview fetching off altogether;
+ * [previewSpeedLimit] is in bytes per second, 0 for no limit. With [fullQuality] off, the viewer
+ * shows the preview and downloads the original only when asked.
+ */
+data class MediaPolicy(val previews: Boolean, val previewSpeedLimit: Long, val fullQuality: Boolean)
+
 /** App preferences, stored in SharedPreferences and exposed as flows for the UI. */
 class Settings(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -132,7 +142,36 @@ class Settings(context: Context) {
         _photoCacheLimit.value = bytes
     }
 
+    private fun loadPolicy(network: Network, default: MediaPolicy): MediaPolicy {
+        val key = network.name.lowercase()
+        return MediaPolicy(
+            previews = prefs.getBoolean("${key}_previews", default.previews),
+            previewSpeedLimit = prefs.getLong("${key}_preview_speed", default.previewSpeedLimit),
+            fullQuality = prefs.getBoolean("${key}_full_quality", default.fullQuality),
+        )
+    }
+
+    private val policies = mapOf(
+        Network.WIFI to MutableStateFlow(loadPolicy(Network.WIFI, DEFAULT_WIFI)),
+        Network.MOBILE to MutableStateFlow(loadPolicy(Network.MOBILE, DEFAULT_MOBILE)),
+    )
+
+    /** How photos and previews load on [network]. */
+    fun mediaPolicy(network: Network): StateFlow<MediaPolicy> = policies.getValue(network).asStateFlow()
+
+    fun setMediaPolicy(network: Network, policy: MediaPolicy) {
+        val key = network.name.lowercase()
+        prefs.edit()
+            .putBoolean("${key}_previews", policy.previews)
+            .putLong("${key}_preview_speed", policy.previewSpeedLimit)
+            .putBoolean("${key}_full_quality", policy.fullQuality)
+            .apply()
+        policies.getValue(network).value = policy
+    }
+
     private companion object {
+        val DEFAULT_WIFI = MediaPolicy(previews = true, previewSpeedLimit = 1_000_000, fullQuality = true)
+        val DEFAULT_MOBILE = MediaPolicy(previews = true, previewSpeedLimit = 500_000, fullQuality = true)
         const val GB = 1000L * 1000 * 1000
         const val DEFAULT_VIDEO_CACHE = 2 * GB
         const val DEFAULT_PHOTO_CACHE = 1 * GB

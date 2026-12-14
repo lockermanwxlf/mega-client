@@ -20,6 +20,8 @@ class NodeAttributeLoader(
     private val dir: File,
     private val kind: Kind,
     concurrency: Int,
+    /** Oldest files are deleted past this many bytes; 0 keeps everything. */
+    private val maxBytes: Long = 0,
 ) {
     enum class Kind { THUMBNAIL, PREVIEW }
 
@@ -61,7 +63,23 @@ class NodeAttributeLoader(
             else getPreview(node, partial.absolutePath, it)
         }
         if (!partial.renameTo(target)) return null
+        if (maxBytes > 0 && ++sinceRetrim >= TRIM_EVERY) {
+            sinceRetrim = 0
+            trim()
+        }
         target
+    }
+
+    @Volatile private var sinceRetrim = 0
+
+    private fun trim() {
+        val files = dir.listFiles()?.filter { it.name.endsWith(".jpg") } ?: return
+        var total = files.sumOf { it.length() }
+        for (file in files.sortedBy { it.lastModified() }) {
+            if (total <= maxBytes) break
+            total -= file.length()
+            file.delete()
+        }
     }
 
     private fun fileFor(handle: Long) = File(dir, "$handle.jpg")
@@ -71,5 +89,9 @@ class NodeAttributeLoader(
 
     fun clear() {
         dir.listFiles()?.forEach { it.delete() }
+    }
+
+    private companion object {
+        const val TRIM_EVERY = 50
     }
 }

@@ -1,6 +1,7 @@
 package dev.megaclient.settings
 
 import android.content.Context
+import dev.megaclient.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,7 +51,20 @@ class Settings(context: Context) {
         _downloadFolder.value = treeUri
     }
 
+    private val _includePreviews = MutableStateFlow(
+        prefs.getBoolean(KEY_INCLUDE_PREVIEWS, BuildConfig.UPDATE_CHANNEL == "preview"),
+    )
+
+    /** Whether update checks offer preview builds. Defaults to on when this is a preview build. */
+    val includePreviews: StateFlow<Boolean> = _includePreviews.asStateFlow()
+
+    fun setIncludePreviews(include: Boolean) {
+        prefs.edit().putBoolean(KEY_INCLUDE_PREVIEWS, include).apply()
+        _includePreviews.value = include
+    }
+
     private companion object {
+        const val KEY_INCLUDE_PREVIEWS = "update_include_previews"
         const val KEY_EXISTING_FILES = "download_existing_files"
         const val KEY_DOWNLOAD_FOLDER = "download_folder"
     }

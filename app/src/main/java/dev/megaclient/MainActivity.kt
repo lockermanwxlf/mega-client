@@ -19,6 +19,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.NavHostController
+import dev.megaclient.ui.update.UpdateDialog
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -47,7 +48,10 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            AppTheme { AppNavigation(graph) }
+            AppTheme {
+                AppNavigation(graph)
+                UpdateDialog(graph.updater)
+            }
         }
     }
 }

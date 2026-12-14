@@ -38,6 +38,12 @@ The SDK's Android filesystem layer looks for a Java class named `mega.privacy.an
 
 `.github/workflows/build.yml` builds the APKs on every push and pull request: one APK per CPU type plus a universal one, with a `SHA256SUMS` file. Every push to `main` replaces the **Development build** pre-release (tag `dev`), for installing the latest build on a phone. Pushing a `v*` tag publishes a versioned GitHub Release.
 
+### In-app updates
+
+Each release also carries an `update.json` (`scripts/update-manifest.py`) with the build's version code (the workflow run number), its channel (`stable` for tags, `preview` for `main`) and each APK's size and SHA-256. **Check for updates** in the drive screen's menu reads the releases, offering preview builds if **Include preview builds** is on in Settings (the default on a preview build). It downloads the APK for the phone's CPU type, checks it against `update.json`, and installs it with `PackageInstaller`. Android 12 and later install it without a confirmation screen once the app is allowed to install apps, which it asks for the first time; older versions show Android's one-tap confirmation.
+
+Local builds report the channel `local` and have no update check, because a release signed with a different key can't install over them. To test the flow, build two debug APKs with `-PappChannel=preview`, different `-PappVersionCode` values, and `-PappUpdateFeed=http://10.0.2.2:<port>/releases` pointing at a local copy of the GitHub releases JSON.
+
 The SDK is built for each CPU type in a separate parallel job. Two caches keep this fast:
 
 - **The finished `libmega.so`:** keyed on the SDK commit, the build scripts, the triplets and the NDK version. When none of those change, the native jobs skip building entirely.

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -22,6 +23,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -33,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.megaclient.BuildConfig
 import dev.megaclient.settings.ExistingFileAction
 import dev.megaclient.settings.Settings
 import dev.megaclient.util.Storage
@@ -43,6 +46,7 @@ fun SettingsScreen(settings: Settings, onBack: () -> Unit) {
     val context = LocalContext.current
     val existingFiles by settings.existingFiles.collectAsStateWithLifecycle()
     val downloadFolder by settings.downloadFolder.collectAsStateWithLifecycle()
+    val includePreviews by settings.includePreviews.collectAsStateWithLifecycle()
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) Storage.setDownloadFolder(context, settings, uri)
     }
@@ -115,6 +119,48 @@ fun SettingsScreen(settings: Settings, onBack: () -> Unit) {
                     }
                 }
             }
+            Text(
+                "Updates",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 16.dp, top = 24.dp, end = 16.dp),
+            )
+            if (BuildConfig.UPDATES_ENABLED) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = includePreviews,
+                            onValueChange = settings::setIncludePreviews,
+                            role = Role.Switch,
+                        )
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Include preview builds", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Also offer the latest build of the main branch, not only releases.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = includePreviews, onCheckedChange = null)
+                }
+            }
+            Text(
+                buildString {
+                    append("Version ${BuildConfig.VERSION_NAME}")
+                    when (BuildConfig.UPDATE_CHANNEL) {
+                        "preview" -> append(" (preview build)")
+                        "local" -> append(" (local build: update checks are off)")
+                    }
+                    append(" · MEGA SDK ${BuildConfig.MEGA_SDK_VERSION}")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            )
         }
     }
 }

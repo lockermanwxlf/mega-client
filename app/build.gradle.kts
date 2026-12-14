@@ -5,6 +5,15 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+// CI passes the update channel ("stable" for tags, "preview" for main) and commit. Local builds are
+// "local", which turns the in-app update check off: they aren't signed with the release key, so
+// a published build can't install over them. appUpdateFeed overrides where releases are listed,
+// for testing the update flow against a local server.
+val appChannel: String = providers.gradleProperty("appChannel").getOrElse("local")
+val appCommit: String = providers.gradleProperty("appCommit").getOrElse("")
+val appUpdateFeed: String = providers.gradleProperty("appUpdateFeed")
+    .getOrElse("https://api.github.com/repos/lockermanwxlf/mega-client/releases")
+
 val megaSdkAbis: List<String> = providers.gradleProperty("megaSdk.abis")
     .getOrElse("armeabi-v7a arm64-v8a x86 x86_64").split(" ").filter(String::isNotBlank)
 
@@ -27,6 +36,10 @@ android {
         versionCode = providers.gradleProperty("appVersionCode").map(String::toInt).getOrElse(1)
         versionName = providers.gradleProperty("appVersionName").getOrElse("0.1.0")
         buildConfigField("String", "MEGA_SDK_VERSION", "\"$megaSdkVersion\"")
+        buildConfigField("String", "UPDATE_CHANNEL", "\"$appChannel\"")
+        buildConfigField("String", "GIT_COMMIT", "\"$appCommit\"")
+        buildConfigField("String", "UPDATE_FEED", "\"$appUpdateFeed\"")
+        buildConfigField("boolean", "UPDATES_ENABLED", (appChannel != "local").toString())
     }
 
     // Release signing comes from the environment (the CI workflow decodes it from secrets).

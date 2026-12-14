@@ -6,6 +6,7 @@ import dev.megaclient.sdk.NodeAttributeLoader
 import dev.megaclient.sdk.SdkGateway
 import dev.megaclient.session.SessionManager
 import dev.megaclient.transfers.TransferEngine
+import dev.megaclient.update.Updater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -22,6 +23,7 @@ class AppGraph(app: Application) {
     val thumbnails = NodeAttributeLoader(sdk, scope, File(app.cacheDir, "thumbnails"), NodeAttributeLoader.Kind.THUMBNAIL, concurrency = 6)
     val previews = NodeAttributeLoader(sdk, scope, File(app.cacheDir, "previews"), NodeAttributeLoader.Kind.PREVIEW, concurrency = 2)
     val settings = Settings(app)
+    val updater = Updater(app, settings, scope)
     val transfers = TransferEngine(app, sdk, session, settings, scope)
 
     suspend fun signOut() {

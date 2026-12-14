@@ -157,10 +157,13 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             name="${GITHUB_REF_NAME#v}"
+            channel=stable
           else
             name="dev-${GITHUB_SHA::7}"
+            channel=preview
           fi
           echo "name=${name}" >> "$GITHUB_OUTPUT"
+          echo "channel=${channel}" >> "$GITHUB_OUTPUT"
 
       - name: Set up release signing
         if: github.event_name != 'pull_request'
@@ -189,6 +192,8 @@ jobs:
           "-PmegaSdk.abis=${ABIS}"
           "-PappVersionName=${{ steps.version.outputs.name }}"
           "-PappVersionCode=${{ github.run_number }}"
+          "-PappChannel=${{ steps.version.outputs.channel }}"
+          "-PappCommit=${GITHUB_SHA}"
 
       - name: Collect APKs
         run: |
@@ -199,6 +204,15 @@ jobs:
             cp "$apk" "dist/mega-client-${{ steps.version.outputs.name }}-${abi}.apk"
           done
           (cd dist && sha256sum -- *.apk > SHA256SUMS)
+          # Read by the app's update check (dev.megaclient.update): which build this is, and
+          # each APK's checksum, so the app picks the newest build and verifies the download.
+          python3 scripts/update-manifest.py dist \
+            --version-code "${{ github.run_number }}" \
+            --version-name "${{ steps.version.outputs.name }}" \
+            --channel "${{ steps.version.outputs.channel }}" \
+            --commit "${GITHUB_SHA}" \
+            --notes "$(git log -1 --format=%s)" > dist/update.json
+          cat dist/update.json
           ls -la dist
 
       - uses: actions/upload-artifact@v4

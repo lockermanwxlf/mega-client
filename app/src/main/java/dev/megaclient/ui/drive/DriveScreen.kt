@@ -73,6 +73,7 @@ import dev.megaclient.sdk.FileKind
 import dev.megaclient.sdk.NodeAttributeLoader
 import dev.megaclient.sdk.NodeRow
 import dev.megaclient.session.SessionState
+import dev.megaclient.BuildConfig
 import dev.megaclient.util.Storage
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -177,6 +178,12 @@ fun DriveScreen(
                     Box {
                         IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, "More") }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            if (BuildConfig.UPDATES_ENABLED) {
+                                DropdownMenuItem(text = { Text("Check for updates") }, onClick = {
+                                    menuOpen = false
+                                    graph.updater.check()
+                                })
+                            }
                             DropdownMenuItem(text = { Text("Settings") }, onClick = {
                                 menuOpen = false
                                 onOpenSettings()

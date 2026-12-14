@@ -11,6 +11,8 @@ data class NodeRow(
     val isFolder: Boolean,
     val size: Long,
     val modified: Long,
+    /** When it was added to the drive (seconds); 0 in snapshots saved before this was kept. */
+    val created: Long = 0,
     val hasThumbnail: Boolean,
     val hasPreview: Boolean,
 ) {
@@ -23,6 +25,7 @@ fun MegaNode.toRow() = NodeRow(
     isFolder = isFolder,
     size = if (isFolder) 0 else size,
     modified = modificationTime,
+    created = creationTime,
     hasThumbnail = hasThumbnail(),
     hasPreview = hasPreview(),
 )

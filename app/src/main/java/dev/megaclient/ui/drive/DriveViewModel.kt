@@ -10,11 +10,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import nz.mega.sdk.MegaApiJava
+import dev.megaclient.settings.SortField
+import dev.megaclient.settings.SortOrder
 import nz.mega.sdk.MegaCancelToken
 import nz.mega.sdk.MegaSearchFilter
 import nz.mega.sdk.MegaSearchPage
@@ -62,6 +64,13 @@ class DriveViewModel(private val graph: AppGraph, requestedHandle: Long) : ViewM
             reload(keepLoadedCount = false)
         }
         viewModelScope.launch {
+            // A new sort order reloads the listing (the first value is the current one: skip it).
+            graph.settings.sortOrder.drop(1).collect {
+                _state.update { state -> state.copy(rows = state.rows.sortedWith(rowComparator(it))) }
+                if (graph.session.state.value == SessionState.Ready) reload(keepLoadedCount = true)
+            }
+        }
+        viewModelScope.launch {
             graph.sdk.nodeChanges.collect { batch ->
                 val current = _state.value
                 val folder = current.folderHandle ?: return@collect
@@ -78,7 +87,8 @@ class DriveViewModel(private val graph: AppGraph, requestedHandle: Long) : ViewM
             else it.copy(
                 folderHandle = handle,
                 title = if (isRoot) ROOT_TITLE else snapshot.title,
-                rows = snapshot.rows,
+                // The snapshot may have been saved under another sort order.
+                rows = snapshot.rows.sortedWith(rowComparator(graph.settings.sortOrder.value)),
                 fromCache = true,
             )
         }
@@ -127,7 +137,7 @@ class DriveViewModel(private val graph: AppGraph, requestedHandle: Long) : ViewM
         return graph.sdk.read {
             val filter = MegaSearchFilter.createInstance().apply { byLocationHandle(handle) }
             val page = MegaSearchPage.createInstance(offset, size.toLong())
-            getChildren(filter, MegaApiJava.ORDER_DEFAULT_ASC, token, page).map { it.toRow() }
+            getChildren(filter, graph.settings.sortOrder.value.sdkOrder, token, page).map { it.toRow() }
         }
     }
 
@@ -146,4 +156,36 @@ class DriveViewModel(private val graph: AppGraph, requestedHandle: Long) : ViewM
         private const val PAGE_SIZE = 200
         private const val ROOT_TITLE = "Cloud drive"
     }
+}
+
+/**
+ * Sorts rows already on screen (a snapshot, or before a reload finishes) close to how the SDK
+ * will: folders first, then by [order]. The SDK's name order is natural ("2" before "10"), so
+ * names compare case-insensitively with numbers by value here too.
+ */
+internal fun rowComparator(order: SortOrder): Comparator<NodeRow> {
+    val byField: Comparator<NodeRow> = when (order.by) {
+        SortField.NAME -> Comparator { a, b -> naturalCompare(a.name, b.name) }
+        SortField.CREATED -> compareBy { it.created }
+        SortField.MODIFIED -> compareBy { it.modified }
+    }
+    return compareBy<NodeRow> { !it.isFolder }.then(if (order.descending) byField.reversed() else byField)
+}
+
+private val chunks = Regex("\\d+|\\D+")
+
+private fun naturalCompare(a: String, b: String): Int {
+    val x = chunks.findAll(a.lowercase()).map { it.value }.toList()
+    val y = chunks.findAll(b.lowercase()).map { it.value }.toList()
+    for (i in 0 until minOf(x.size, y.size)) {
+        val p = x[i]
+        val q = y[i]
+        val c = if (p[0].isDigit() && q[0].isDigit()) {
+            p.trimStart('0').length.compareTo(q.trimStart('0').length).takeIf { it != 0 } ?: p.compareTo(q)
+        } else {
+            p.compareTo(q)
+        }
+        if (c != 0) return c
+    }
+    return x.size.compareTo(y.size)
 }

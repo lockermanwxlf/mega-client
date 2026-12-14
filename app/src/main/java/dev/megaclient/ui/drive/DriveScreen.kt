@@ -120,6 +120,7 @@ fun DriveScreen(
                     }
                 },
                 actions = {
+                    SortMenu(graph.settings)
                     Box {
                         IconButton(
                             onClick = { uploadMenuOpen = true },

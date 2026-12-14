@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
+import nz.mega.sdk.MegaApiJava
 
 /** What a download does when a file with the same name is already in the destination folder. */
 @Serializable
@@ -23,6 +24,19 @@ enum class ExistingFileAction(val label: String, val description: String) {
         "Keep both",
         "The download is always saved, as a numbered copy such as \"photo (1).jpg\".",
     ),
+}
+
+/** What folder listings are sorted by. Folders always come before files. */
+enum class SortField(val label: String) { NAME("Name"), CREATED("Created"), MODIFIED("Modified") }
+
+data class SortOrder(val by: SortField = SortField.NAME, val descending: Boolean = false) {
+    /** The SDK's order constant for this sort. */
+    val sdkOrder: Int
+        get() = when (by) {
+            SortField.NAME -> if (descending) MegaApiJava.ORDER_DEFAULT_DESC else MegaApiJava.ORDER_DEFAULT_ASC
+            SortField.CREATED -> if (descending) MegaApiJava.ORDER_CREATION_DESC else MegaApiJava.ORDER_CREATION_ASC
+            SortField.MODIFIED -> if (descending) MegaApiJava.ORDER_MODIFICATION_DESC else MegaApiJava.ORDER_MODIFICATION_ASC
+        }
 }
 
 /** App preferences, stored in SharedPreferences and exposed as flows for the UI. */
@@ -63,7 +77,25 @@ class Settings(context: Context) {
         _includePreviews.value = include
     }
 
+    private val _sortOrder = MutableStateFlow(
+        SortOrder(
+            by = prefs.getString(KEY_SORT_FIELD, null)
+                ?.let { runCatching { SortField.valueOf(it) }.getOrNull() } ?: SortField.NAME,
+            descending = prefs.getBoolean(KEY_SORT_DESCENDING, false),
+        ),
+    )
+
+    /** How the drive's folders are sorted; also the order of the video queue and photo swiping. */
+    val sortOrder: StateFlow<SortOrder> = _sortOrder.asStateFlow()
+
+    fun setSortOrder(order: SortOrder) {
+        prefs.edit().putString(KEY_SORT_FIELD, order.by.name).putBoolean(KEY_SORT_DESCENDING, order.descending).apply()
+        _sortOrder.value = order
+    }
+
     private companion object {
+        const val KEY_SORT_FIELD = "sort_field"
+        const val KEY_SORT_DESCENDING = "sort_descending"
         const val KEY_INCLUDE_PREVIEWS = "update_include_previews"
         const val KEY_EXISTING_FILES = "download_existing_files"
         const val KEY_DOWNLOAD_FOLDER = "download_folder"

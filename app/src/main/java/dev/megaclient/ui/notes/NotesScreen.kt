@@ -409,7 +409,7 @@ private fun SentBubble(
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), horizontalAlignment = Alignment.End) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 NodeIcon(
-                    NodeRow(note.handle, note.name, false, note.size, note.created, note.hasThumbnail, false),
+                    NodeRow(note.handle, note.name, false, note.size, note.created, note.created, note.hasThumbnail, false),
                     graph.thumbnails,
                 )
                 Spacer(Modifier.width(12.dp))

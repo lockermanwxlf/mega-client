@@ -1,17 +1,17 @@
 package dev.megaclient.ui.image
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,6 +31,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -42,21 +44,94 @@ import dev.megaclient.ui.media.MediaDetails
 import dev.megaclient.ui.media.MediaInfoSheet
 import dev.megaclient.ui.media.MediaTopBar
 import dev.megaclient.ui.media.loadMediaDetails
+import kotlinx.coroutines.CancellationException
+import nz.mega.sdk.MegaApiJava
+import nz.mega.sdk.MegaSearchFilter
+import nz.mega.sdk.MegaSearchPage
+
+/** A photo in the viewer's pager. */
+private data class Photo(val handle: Long, val name: String)
 
 /**
- * Shows an image at full quality: the original file, downloaded once into [AppGraph.originals]
- * and reused after that. MEGA's preview isn't fetched. While the original downloads, the
- * thumbnail stands in, blurred, if the folder list already cached it (no extra request).
+ * Photos at full quality, swiping left and right through the folder's photos in the drive's
+ * sort order. A photo's original is downloaded once into [AppGraph.originals] and only when the
+ * pager settles on it, so swiping past photos costs no transfer quota. While it downloads, its
+ * thumbnail stands in, blurred.
  */
 @Composable
 fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder: (Long) -> Unit) {
-    val context = LocalContext.current
     val download = rememberDownloader(graph)
-    var name by remember(handle) { mutableStateOf("") }
+    var photos by remember(handle) { mutableStateOf(listOf(Photo(handle, ""))) }
+    val pager = rememberPagerState { photos.size }
     var chromeVisible by rememberSaveable { mutableStateOf(true) }
     var showInfo by rememberSaveable { mutableStateOf(false) }
-    var details by remember(handle) { mutableStateOf<MediaDetails?>(null) }
-    val thumbnail = remember(handle) { graph.thumbnails.cached(handle) }
+    var details by remember { mutableStateOf<MediaDetails?>(null) }
+    // Swiping to the next photo is off while the current one is zoomed in, so a drag pans it.
+    var zoomed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(handle) {
+        graph.session.awaitReady()
+        val siblings = runCatching { siblingPhotos(graph, handle) }.getOrNull()
+        val index = siblings?.indexOfFirst { it.handle == handle } ?: -1
+        if (siblings != null && index >= 0) {
+            photos = siblings
+            pager.scrollToPage(index)
+        } else {
+            photos = listOf(Photo(handle, graph.sdk.read { getNodeByHandle(handle)?.name } ?: ""))
+        }
+    }
+
+    val current = photos.getOrNull(pager.currentPage) ?: photos.first()
+    LaunchedEffect(showInfo, current.handle) {
+        if (!showInfo) return@LaunchedEffect
+        details = null
+        details = loadMediaDetails(graph, current.handle, local = graph.originals.cached(current.handle))
+    }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        HorizontalPager(
+            state = pager,
+            key = { photos[it].handle },
+            userScrollEnabled = !zoomed,
+            beyondViewportPageCount = 1,
+            modifier = Modifier.fillMaxSize(),
+        ) { page ->
+            PhotoPage(
+                graph = graph,
+                handle = photos[page].handle,
+                // Only the photo the pager has settled on downloads its original.
+                active = pager.settledPage == page,
+                onTap = { chromeVisible = !chromeVisible },
+                onZoomed = { if (pager.currentPage == page) zoomed = it },
+            )
+        }
+
+        MediaTopBar(
+            visible = chromeVisible,
+            title = current.name,
+            onBack = onBack,
+            onDownload = { download(current.handle, current.name) },
+            onInfo = { showInfo = true },
+        )
+        if (showInfo) {
+            MediaInfoSheet(details, onDismiss = { showInfo = false }, onOpenFolder = {
+                showInfo = false
+                onOpenFolder(it)
+            })
+        }
+    }
+}
+
+@Composable
+private fun PhotoPage(
+    graph: AppGraph,
+    handle: Long,
+    active: Boolean,
+    onTap: () -> Unit,
+    onZoomed: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    var thumbnail by remember(handle) { mutableStateOf(graph.thumbnails.cached(handle)) }
     var original by remember(handle) { mutableStateOf(graph.originals.cached(handle)) }
     var progress by remember(handle) { mutableFloatStateOf(0f) }
     var error by remember(handle) { mutableStateOf<String?>(null) }
@@ -64,43 +139,51 @@ fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder:
     var attempt by remember(handle) { mutableIntStateOf(0) }
 
     LaunchedEffect(handle) {
+        if (thumbnail != null || original != null) return@LaunchedEffect
         graph.session.awaitReady()
-        name = graph.sdk.read { getNodeByHandle(handle)?.name } ?: ""
+        thumbnail = runCatching { graph.thumbnails.get(handle) }.getOrNull()
     }
-    LaunchedEffect(showInfo, original) {
-        if (showInfo) details = loadMediaDetails(graph, handle, local = original)
-    }
-
-    LaunchedEffect(handle, attempt) {
-        if (original != null) return@LaunchedEffect
+    // Leaving the photo before its original arrives cancels the download.
+    LaunchedEffect(handle, active, attempt) {
+        if (!active || original != null) return@LaunchedEffect
         error = null
         graph.session.awaitReady()
         runCatching { graph.originals.get(handle) { progress = it } }
             .onSuccess { original = it }
             .onFailure { e ->
-                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (e is CancellationException) throw e
                 error = "Couldn't load the image: ${e.message ?: e.javaClass.simpleName}"
             }
     }
 
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    var scale by remember(handle) { mutableFloatStateOf(1f) }
+    var offset by remember(handle) { mutableStateOf(Offset.Zero) }
     val transform = rememberTransformableState { zoom, pan, _ ->
         scale = (scale * zoom).coerceIn(1f, 6f)
         offset = if (scale == 1f) Offset.Zero else offset + pan
+        onZoomed(scale > 1f)
+    }
+    // A photo scrolled away comes back unzoomed.
+    LaunchedEffect(active) {
+        if (!active) {
+            scale = 1f
+            offset = Offset.Zero
+        }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier.fillMaxSize()) {
         Box(
             Modifier
                 .fillMaxSize()
-                .transformable(transform)
-                .pointerInput(Unit) { detectTapGestures(onTap = { chromeVisible = !chromeVisible }) }
+                // One-finger drags only pan a zoomed photo; otherwise they swipe the pager.
+                .transformable(transform, canPan = { scale > 1f })
+                .pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) }
                 .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
         ) {
-            if (thumbnail != null && !drawn) {
+            val standIn = thumbnail
+            if (standIn != null && !drawn) {
                 AsyncImage(
-                    model = thumbnail,
+                    model = standIn,
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
                     // Blur (Android 12+) makes the upscaled thumbnail read as a placeholder.
@@ -140,29 +223,33 @@ fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder:
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 CircularProgressIndicator()
-                if (progress > 0f) Text("${(progress * 100).toInt()}%", color = Color.White, modifier = Modifier.padding(top = 12.dp))
+                if (progress > 0f) {
+                    Text("${(progress * 100).toInt()}%", color = Color.White, modifier = Modifier.padding(top = 12.dp))
+                }
             }
         }
-        if (original == null && thumbnail != null && message == null) {
+        if (active && original == null && thumbnail != null && message == null) {
             LinearProgressIndicator(
                 progress = { progress },
                 modifier = Modifier.fillMaxWidth().statusBarsPadding(),
             )
         }
-        MediaTopBar(
-            visible = chromeVisible,
-            title = name,
-            onBack = onBack,
-            onDownload = { download(handle, name) },
-            onInfo = { showInfo = true },
-        )
-        if (showInfo) {
-            MediaInfoSheet(details, onDismiss = { showInfo = false }, onOpenFolder = {
-                showInfo = false
-                onOpenFolder(it)
-            })
+    }
+}
+
+/** The photos in [handle]'s folder, in the drive's sort order. */
+private suspend fun siblingPhotos(graph: AppGraph, handle: Long): List<Photo> {
+    val order = graph.settings.sortOrder.value.sdkOrder
+    return graph.sdk.read {
+        val parent = getNodeByHandle(handle)?.let { getParentNode(it) } ?: return@read emptyList()
+        val filter = MegaSearchFilter.createInstance().apply {
+            byLocationHandle(parent.handle)
+            byCategory(MegaApiJava.FILE_TYPE_PHOTO)
         }
+        getChildren(filter, order, null, MegaSearchPage.createInstance(0, MAX_PHOTOS))
+            .map { Photo(it.handle, it.name ?: "") }
     }
 }
 
 private const val MAX_DIMENSION = 4096
+private const val MAX_PHOTOS = 5000L

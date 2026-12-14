@@ -95,7 +95,7 @@ class PlayerViewModel(
                     byLocationHandle(parentHandle)
                     byCategory(category)
                 }
-                getChildren(filter, MegaApiJava.ORDER_DEFAULT_ASC, queueToken, MegaSearchPage.createInstance(0, MAX_QUEUE))
+                getChildren(filter, graph.settings.sortOrder.value.sdkOrder, queueToken, MegaSearchPage.createInstance(0, MAX_QUEUE))
                     .map { it.handle to (it.name ?: "") }
             }
         }.getOrNull() ?: return

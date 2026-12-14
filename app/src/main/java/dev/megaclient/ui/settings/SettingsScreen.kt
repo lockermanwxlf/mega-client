@@ -37,12 +37,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.megaclient.BuildConfig
 import dev.megaclient.settings.ExistingFileAction
-import dev.megaclient.settings.Settings
+import dev.megaclient.AppGraph
 import dev.megaclient.util.Storage
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(settings: Settings, onBack: () -> Unit) {
+fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
+    val settings = graph.settings
     val context = LocalContext.current
     val existingFiles by settings.existingFiles.collectAsStateWithLifecycle()
     val downloadFolder by settings.downloadFolder.collectAsStateWithLifecycle()
@@ -119,6 +120,8 @@ fun SettingsScreen(settings: Settings, onBack: () -> Unit) {
                     }
                 }
             }
+            StorageSettings(graph)
+            TransferQuotaSettings(graph)
             Text(
                 "Updates",
                 style = MaterialTheme.typography.titleSmall,

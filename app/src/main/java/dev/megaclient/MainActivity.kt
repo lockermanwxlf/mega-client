@@ -221,7 +221,7 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
             Drive(entry.arguments!!.getLong("handle"), onBack = { nav.popBackStack() })
         }
         composable(Routes.SETTINGS) {
-            SettingsScreen(graph.settings, onBack = { nav.popBackStack() })
+            SettingsScreen(graph, onBack = { nav.popBackStack() })
         }
         composable(
             Routes.PLAYER,

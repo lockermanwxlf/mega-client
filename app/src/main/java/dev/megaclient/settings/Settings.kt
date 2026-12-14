@@ -112,7 +112,32 @@ class Settings(context: Context) {
         _recentsTabs.value = tabs
     }
 
+    private val _videoCacheLimit = MutableStateFlow(prefs.getLong(KEY_VIDEO_CACHE_LIMIT, DEFAULT_VIDEO_CACHE))
+
+    /** Most bytes of streamed video and audio kept on the device. */
+    val videoCacheLimit: StateFlow<Long> = _videoCacheLimit.asStateFlow()
+
+    fun setVideoCacheLimit(bytes: Long) {
+        prefs.edit().putLong(KEY_VIDEO_CACHE_LIMIT, bytes).apply()
+        _videoCacheLimit.value = bytes
+    }
+
+    private val _photoCacheLimit = MutableStateFlow(prefs.getLong(KEY_PHOTO_CACHE_LIMIT, DEFAULT_PHOTO_CACHE))
+
+    /** Most bytes of full-quality photos kept on the device. */
+    val photoCacheLimit: StateFlow<Long> = _photoCacheLimit.asStateFlow()
+
+    fun setPhotoCacheLimit(bytes: Long) {
+        prefs.edit().putLong(KEY_PHOTO_CACHE_LIMIT, bytes).apply()
+        _photoCacheLimit.value = bytes
+    }
+
     private companion object {
+        const val GB = 1000L * 1000 * 1000
+        const val DEFAULT_VIDEO_CACHE = 2 * GB
+        const val DEFAULT_PHOTO_CACHE = 1 * GB
+        const val KEY_VIDEO_CACHE_LIMIT = "video_cache_limit"
+        const val KEY_PHOTO_CACHE_LIMIT = "photo_cache_limit"
         const val KEY_RECENTS_TABS = "recents_tabs"
         const val KEY_SORT_FIELD = "sort_field"
         const val KEY_SORT_DESCENDING = "sort_descending"

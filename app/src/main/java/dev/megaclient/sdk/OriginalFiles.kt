@@ -17,7 +17,8 @@ import java.util.concurrent.ConcurrentHashMap
 class OriginalFiles(
     private val sdk: SdkGateway,
     private val dir: File,
-    private val maxBytes: Long = 1024L * 1024 * 1024,
+    /** The cache's limit; read each time it's checked, so a new setting applies at once. */
+    private val maxBytes: () -> Long,
 ) {
     private val locks = ConcurrentHashMap<Long, Mutex>()
 
@@ -65,11 +66,15 @@ class OriginalFiles(
         dir.listFiles()?.forEach { it.delete() }
     }
 
-    private suspend fun prune() = withContext(Dispatchers.IO) {
+    /** Bytes stored now. */
+    fun size(): Long = dir.listFiles()?.sumOf { it.length() } ?: 0L
+
+    /** Removes the least recently viewed files until the cache is within its limit. */
+    suspend fun prune() = withContext(Dispatchers.IO) {
         val files = dir.listFiles { f -> f.isFile && !f.name.endsWith(".part") } ?: return@withContext
         var total = files.sumOf { it.length() }
         for (file in files.sortedBy { it.lastModified() }) {
-            if (total <= maxBytes) break
+            if (total <= maxBytes()) break
             total -= file.length()
             file.delete()
         }

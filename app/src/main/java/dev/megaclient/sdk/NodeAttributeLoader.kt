@@ -66,6 +66,9 @@ class NodeAttributeLoader(
 
     private fun fileFor(handle: Long) = File(dir, "$handle.jpg")
 
+    /** Bytes stored now. */
+    fun size(): Long = dir.listFiles()?.sumOf { it.length() } ?: 0L
+
     fun clear() {
         dir.listFiles()?.forEach { it.delete() }
     }

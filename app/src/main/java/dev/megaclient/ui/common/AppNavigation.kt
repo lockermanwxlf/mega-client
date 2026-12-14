@@ -59,21 +59,28 @@ fun AppNavigationScaffold(
     destinations: List<NavDestination>,
     content: @Composable () -> Unit,
 ) {
-    when (layout) {
-        NavLayout.NONE -> content()
-        NavLayout.RAIL -> Row(Modifier.fillMaxSize()) {
-            NavRail(destinations)
-            // The rail already keeps clear of the system bars on its side.
-            Box(Modifier.weight(1f).consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))) {
+    // The screens stay at one place in the tree whatever the layout: moving them would rebuild
+    // every screen and lose its state (scroll position, selected tab, text being typed) each
+    // time a photo opens or the keyboard hides the bar.
+    Row(Modifier.fillMaxSize()) {
+        if (layout == NavLayout.RAIL) NavRail(destinations)
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .then(
+                        when (layout) {
+                            // The rail already keeps clear of the system bars on its side.
+                            NavLayout.RAIL -> Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))
+                            // The bar sits over the system navigation bar, so the screens above it don't pad for it.
+                            NavLayout.BAR -> Modifier.consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                            NavLayout.NONE -> Modifier
+                        },
+                    ),
+            ) {
                 content()
             }
-        }
-        NavLayout.BAR -> Column(Modifier.fillMaxSize()) {
-            // The bar sits over the system navigation bar, so the screens above it don't pad for it.
-            Box(Modifier.weight(1f).consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
-                content()
-            }
-            NavBar(destinations)
+            if (layout == NavLayout.BAR) NavBar(destinations)
         }
     }
 }

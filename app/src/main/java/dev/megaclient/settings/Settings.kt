@@ -40,7 +40,18 @@ class Settings(context: Context) {
         _existingFiles.value = action
     }
 
+    private val _downloadFolder = MutableStateFlow(prefs.getString(KEY_DOWNLOAD_FOLDER, null))
+
+    /** The tree URI of the folder downloads go to, picked by the user; null until one is picked. */
+    val downloadFolder: StateFlow<String?> = _downloadFolder.asStateFlow()
+
+    fun setDownloadFolder(treeUri: String?) {
+        prefs.edit().putString(KEY_DOWNLOAD_FOLDER, treeUri).apply()
+        _downloadFolder.value = treeUri
+    }
+
     private companion object {
         const val KEY_EXISTING_FILES = "download_existing_files"
+        const val KEY_DOWNLOAD_FOLDER = "download_folder"
     }
 }

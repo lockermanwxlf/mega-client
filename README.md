@@ -30,7 +30,9 @@ To move to a new SDK version, check out its tag in the submodule and commit the 
 git -C megasdk fetch --depth 1 origin tag v10.24.0 && git -C megasdk checkout v10.24.0
 ```
 
-Folder uploads and downloads need "All files access", which the app asks for when you first use them. Downloads go to `Download/mega-client`.
+Files are reached through the Storage Access Framework, so the app needs no storage permission. On the first download it asks you to choose a download folder, which you can change later in Settings. Uploads read the files and folders you pick directly.
+
+The SDK's Android filesystem layer looks for a Java class named `mega.privacy.android.data.filewrapper.FileWrapper` and sends all its file access through it. The app has its own implementation (`app/src/main/java/mega/privacy/android/data/filewrapper/FileWrapper.kt`). It handles plain paths and `content://` documents alike, so downloads write straight into the picked folder.
 
 ## CI and releases
 

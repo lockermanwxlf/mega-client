@@ -1,6 +1,8 @@
 package dev.megaclient.transfers
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.util.Log
 import dev.megaclient.settings.ExistingFileAction
 import dev.megaclient.settings.Settings
@@ -36,7 +38,9 @@ import nz.mega.sdk.MegaTransfer
 import nz.mega.sdk.MegaTransferListenerInterface
 import nz.mega.sdk.MegaUploadOptions
 import java.io.BufferedReader
+import mega.privacy.android.data.filewrapper.FileWrapper
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -236,8 +240,9 @@ class TransferEngine(
     }
 
     fun upload(localPaths: List<String>, parentHandle: Long, temporarySources: Boolean = false): String {
+        // A first guess; preparation replaces it with the document's display name.
         val title = when (localPaths.size) {
-            1 -> File(localPaths[0]).name
+            1 -> localPaths[0].let { Uri.decode(it).substringAfterLast('/').substringAfterLast(':') }
             else -> "${localPaths.size} items"
         }
         return start(
@@ -384,12 +389,18 @@ class TransferEngine(
         val rootParent = record.target.toLong()
         val plan = PlanWriter(store.planFile(record.id), store)
         try {
-            var pendingDirs = ArrayList<Pair<File, Long>>()
-            for (path in record.sources) {
-                val file = File(path)
-                when {
-                    file.isDirectory -> pendingDirs += file to rootParent
-                    file.isFile -> plan.add(PlanEntry(file.path, rootParent.toString(), file.length(), record.temporarySources))
+            // Sources are paths or content:// URIs of picked documents and folders; the SDK reads
+            // both through FileWrapper, so they go into the plan as they are.
+            val sources = record.sources.map { source ->
+                FileWrapper.getFromUri(source) ?: throw IOException("Can't read $source")
+            }
+            sources.singleOrNull()?.let { batch.record = batch.record.copy(title = it.getName()) }
+            var pendingDirs = ArrayList<Pair<FileWrapper, Long>>()
+            for (source in sources) {
+                if (source.isFolder()) {
+                    pendingDirs += source to rootParent
+                } else {
+                    plan.add(PlanEntry(source.getUri(), rootParent.toString(), source.length(), record.temporarySources))
                 }
             }
             // One directory level per round: create that level's remote folders concurrently
@@ -400,15 +411,16 @@ class TransferEngine(
                 batch.detail = "Creating ${pendingDirs.size} folders · ${plan.files} files found"
                 dirty = true
                 val created = createRemoteFolders(pendingDirs)
-                val next = ArrayList<Pair<File, Long>>()
+                val next = ArrayList<Pair<FileWrapper, Long>>()
                 for ((dir, handle) in created) {
-                    val children = dir.listFiles() ?: continue
-                    children.sortBy { it.name }
-                    for (child in children) {
-                        if (Files.isSymbolicLink(child.toPath())) continue
-                        when {
-                            child.isDirectory -> next += child to handle
-                            child.isFile -> plan.add(PlanEntry(child.path, handle.toString(), child.length()))
+                    // One query per folder lists every child with its type and size.
+                    val children = dir.getChildrenWithMetadata() ?: continue
+                    for (child in children.sortedBy { it.name }) {
+                        if (FileWrapper.isPath(child.uri) && Files.isSymbolicLink(File(child.uri).toPath())) continue
+                        if (child.isFolder) {
+                            FileWrapper.getFromUri(child.uri)?.let { next += it to handle }
+                        } else {
+                            plan.add(PlanEntry(child.uri, handle.toString(), child.size))
                         }
                     }
                 }
@@ -420,13 +432,13 @@ class TransferEngine(
         batch.record = batch.record.copy(totalFiles = plan.files, totalBytes = plan.bytes)
     }
 
-    private suspend fun createRemoteFolders(dirs: List<Pair<File, Long>>): List<Pair<File, Long>> = coroutineScope {
+    private suspend fun createRemoteFolders(dirs: List<Pair<FileWrapper, Long>>): List<Pair<FileWrapper, Long>> = coroutineScope {
         val parents = sdk.read { dirs.map { it.second }.distinct().associateWith { getNodeByHandle(it) } }
         dirs.map { (dir, parentHandle) ->
             async {
                 folderCreation.withPermit {
                     val parent = parents[parentHandle] ?: throw IllegalStateException("Remote folder is gone")
-                    dir to ensureRemoteFolder(parent, dir.name)
+                    dir to ensureRemoteFolder(parent, dir.getName())
                 }
             }
         }.awaitAll()
@@ -441,33 +453,46 @@ class TransferEngine(
 
     private suspend fun prepareDownload(batch: ActiveBatch) = withContext(Dispatchers.IO) {
         val record = batch.record
-        val rootDir = File(record.target).apply { mkdirs() }
+        // The target is the folder the user picked (a content:// tree URI), or a plain path.
+        if (FileWrapper.isPath(record.target)) File(record.target).mkdirs()
+        val rootDir = FileWrapper.getFromUri(record.target)?.takeIf { it.isFolder() }
+            ?: throw IOException("The download folder can't be opened. Pick it again in Settings.")
         val plan = PlanWriter(store.planFile(record.id), store)
         val skipExisting = record.existingFiles == ExistingFileAction.SKIP
         var skippedFiles = 0L
         var skippedBytes = 0L
+        // Files already in each local folder (name to size), listed once per folder when needed.
+        val localFiles = HashMap<String, Map<String, Long>>()
 
-        fun addFile(node: MegaNode, dir: File) {
+        fun addFile(node: MegaNode, dir: FileWrapper) {
             // Same name and size counts as already downloaded. Checking here, rather than with
             // the SDK's fingerprint check, also catches copies whose modification time differs
             // (downloaded by another app, or copied from elsewhere).
             if (skipExisting) {
-                val local = File(dir, safeName(node.name))
-                if (local.isFile && local.length() == node.size) {
+                val existing = localFiles.getOrPut(dir.getUri()) {
+                    dir.getChildrenWithMetadata().orEmpty().filter { !it.isFolder }.associate { it.name to it.size }
+                }
+                val name = node.name ?: ""
+                if (existing[name] == node.size || existing[safeName(name)] == node.size) {
                     skippedFiles++
                     skippedBytes += node.size
                     return
                 }
             }
-            plan.add(PlanEntry(node.handle.toString(), dir.path, node.size))
+            plan.add(PlanEntry(node.handle.toString(), dir.getUri(), node.size))
         }
 
+        fun subfolder(parent: FileWrapper, name: String?): FileWrapper =
+            parent.createChildFile(safeName(name), isFolder = true)?.takeIf { it.isFolder() }
+                ?: throw IOException("Can't create the folder \"${safeName(name)}\" in ${parent.getName()}")
+
         try {
-            val folders = ArrayDeque<Pair<Long, File>>()
+            // Local folders are created as the scan reaches them.
+            val folders = ArrayDeque<Pair<Long, () -> FileWrapper>>()
             for (source in record.sources) {
                 val node = sdk.read { getNodeByHandle(source.toLong()) } ?: continue
                 if (node.isFolder) {
-                    folders += node.handle to File(rootDir, safeName(node.name))
+                    folders += node.handle to { subfolder(rootDir, node.name) }
                 } else {
                     addFile(node, rootDir)
                 }
@@ -475,8 +500,8 @@ class TransferEngine(
             while (folders.isNotEmpty()) {
                 ensureActive()
                 if (batch.cancelled) return@withContext
-                val (handle, localDir) = folders.removeFirst()
-                localDir.mkdirs()
+                val (handle, makeDir) = folders.removeFirst()
+                val localDir = makeDir()
                 var offset = 0L
                 while (true) {
                     val page = sdk.read {
@@ -485,7 +510,7 @@ class TransferEngine(
                     }
                     for (child in page) {
                         if (child.isFolder) {
-                            folders += child.handle to File(localDir, safeName(child.name))
+                            folders += child.handle to { subfolder(localDir, child.name) }
                         } else {
                             addFile(child, localDir)
                         }
@@ -581,8 +606,8 @@ class TransferEngine(
                 }
                 api.startUpload(entry.src, node, batch.token, options)
             } else {
-                // A full file path (no trailing separator) saves under exactly the name the
-                // preparation step checked.
+                // The destination is a folder: a SAF document URI, or a path ending in a separator
+                // (a legacy batch). The SDK names the file after the node.
                 val (check, resolution) = when (batch.record.existingFiles) {
                     // Only files that differ get here; keep the local one and save a numbered copy.
                     ExistingFileAction.SKIP ->
@@ -592,16 +617,30 @@ class TransferEngine(
                     ExistingFileAction.KEEP_BOTH ->
                         MegaTransfer.COLLISION_CHECK_ASSUMEDIFFERENT to MegaTransfer.COLLISION_RESOLUTION_NEW_WITH_N
                 }
-                api.startDownload(
-                    node, File(entry.dst, safeName(node.name)).path, null, batch.appData, false, batch.token,
-                    check, resolution,
-                )
+                val folder = if (FileWrapper.isPath(entry.dst)) entry.dst.trimEnd('/') + "/" else entry.dst
+                api.startDownload(node, folder, null, batch.appData, false, batch.token, check, resolution)
             }
         }
         batch.record = batch.record.copy(cursor = batch.record.cursor + entries.size)
         store.save(batch.withCounters())
         dirty = true
         entries.size
+    }
+
+    /**
+     * Gives back the lasting read access the picker granted for an upload's documents, unless
+     * another batch still reads them or they are the download folder.
+     */
+    private fun releaseGrants(record: BatchRecord) {
+        if (record.kind != BatchKind.UPLOAD) return
+        val inUse = active.values.flatMapTo(HashSet()) { it.record.sources }
+        settings.downloadFolder.value?.let { inUse += it }
+        for (source in record.sources) {
+            if (FileWrapper.isPath(source) || source in inUse) continue
+            runCatching {
+                context.contentResolver.releasePersistableUriPermission(Uri.parse(source), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
     }
 
     /** Caller holds [pumpMutex]. */
@@ -611,6 +650,7 @@ class TransferEngine(
         val record = batch.withCounters().copy(phase = phase, error = error, finishedAt = System.currentTimeMillis())
         store.save(record)
         store.planFile(record.id).delete()
+        releaseGrants(record)
         synchronized(finished) {
             finished += record
             while (finished.size > MAX_HISTORY) store.delete(finished.removeAt(0).id)

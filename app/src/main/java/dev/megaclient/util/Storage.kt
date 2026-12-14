@@ -3,66 +3,55 @@ package dev.megaclient.util
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Environment
 import android.provider.DocumentsContract
-import android.provider.OpenableColumns
-import android.provider.Settings
-import java.io.File
+import dev.megaclient.settings.Settings
 
 /**
- * The SDK reads and writes real file paths. Picked documents are mapped back to paths when they
- * live on device storage; anything else is copied into the cache first.
+ * Local files are reached through the Storage Access Framework: the user picks the download
+ * folder (and the files and folders to upload), and the app keeps a lasting grant to them. No
+ * broad storage permission is needed.
  */
 object Storage {
-    fun hasAllFilesAccess(): Boolean = Environment.isExternalStorageManager()
+    private const val READ_WRITE = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
-    fun allFilesAccessIntent(context: Context) = Intent(
-        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-        Uri.parse("package:${context.packageName}"),
-    )
-
-    fun defaultDownloadDir(): File =
-        File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "mega-client")
-
-    /** Maps an OpenDocumentTree result to a filesystem path, for trees on device storage. */
-    fun treeUriToPath(uri: Uri): String? {
-        if (uri.authority != EXTERNAL_STORAGE_AUTHORITY) return null
-        return documentIdToPath(DocumentsContract.getTreeDocumentId(uri))
-    }
-
-    /** Maps a picked document to a filesystem path, when it comes from device storage. */
-    fun documentUriToPath(uri: Uri): String? {
-        if (uri.authority != EXTERNAL_STORAGE_AUTHORITY) return null
-        return documentIdToPath(DocumentsContract.getDocumentId(uri))
-    }
-
-    /** Copies a document that has no filesystem path into the cache, for a temporary upload. */
-    fun copyToCache(context: Context, uri: Uri): File? {
-        val name = displayName(context, uri) ?: "upload"
-        val dir = File(context.cacheDir, "uploads/${System.nanoTime()}").apply { mkdirs() }
-        val target = File(dir, name)
-        val input = context.contentResolver.openInputStream(uri) ?: return null
-        input.use { src -> target.outputStream().use { src.copyTo(it) } }
-        return target
-    }
-
-    private fun displayName(context: Context, uri: Uri): String? =
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getString(0) else null
+    /** The download folder's tree URI, if one is set and the app may still write to it. */
+    fun usableDownloadFolder(context: Context, settings: Settings): String? {
+        val folder = settings.downloadFolder.value ?: return null
+        val granted = context.contentResolver.persistedUriPermissions.any {
+            it.uri.toString() == folder && it.isReadPermission && it.isWritePermission
         }
+        return folder.takeIf { granted }
+    }
 
-    // Document ids look like "primary:DCIM/Camera" or "1A2B-3C4D:Movies".
-    private fun documentIdToPath(id: String): String? {
-        val volume = id.substringBefore(':', "")
-        if (volume.isEmpty()) return null
+    /** Keeps lasting access to a folder picked as the download folder, and gives up the old one's. */
+    fun setDownloadFolder(context: Context, settings: Settings, tree: Uri) {
+        val resolver = context.contentResolver
+        resolver.takePersistableUriPermission(tree, READ_WRITE)
+        val old = settings.downloadFolder.value
+        settings.setDownloadFolder(tree.toString())
+        if (old != null && old != tree.toString()) {
+            runCatching { resolver.releasePersistableUriPermission(Uri.parse(old), READ_WRITE) }
+        }
+    }
+
+    /** Keeps read access to picked documents or folders until their upload has finished. */
+    fun keepReadAccess(context: Context, uris: List<Uri>) {
+        for (uri in uris) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+    }
+
+    /** A short, readable name for a picked folder, such as "Download/MEGA" or "SD card: Movies". */
+    fun folderLabel(treeUri: String): String {
+        val uri = Uri.parse(treeUri)
+        val id = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: return treeUri
+        if (uri.authority != "com.android.externalstorage.documents") return id.substringAfterLast('/')
+        val volume = id.substringBefore(':')
         val relative = id.substringAfter(':', "")
-        val root = if (volume.equals("primary", ignoreCase = true)) {
-            Environment.getExternalStorageDirectory().path
-        } else {
-            "/storage/$volume"
+        return when {
+            volume.equals("primary", ignoreCase = true) -> relative.ifEmpty { "Internal storage" }
+            relative.isEmpty() -> "SD card"
+            else -> "SD card: $relative"
         }
-        return if (relative.isEmpty()) root else "$root/$relative"
     }
-
-    private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
 }

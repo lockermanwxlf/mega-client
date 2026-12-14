@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only: a self-test screen for the SDK file layer (see SelfTestActivity). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name=".debug.SelfTestActivity"
+            android:exported="true" />
+    </application>
+</manifest>

@@ -1,5 +1,9 @@
 package dev.megaclient.ui.settings
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,21 +23,29 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.megaclient.settings.ExistingFileAction
 import dev.megaclient.settings.Settings
+import dev.megaclient.util.Storage
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(settings: Settings, onBack: () -> Unit) {
+    val context = LocalContext.current
     val existingFiles by settings.existingFiles.collectAsStateWithLifecycle()
+    val downloadFolder by settings.downloadFolder.collectAsStateWithLifecycle()
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) Storage.setDownloadFolder(context, settings, uri)
+    }
 
     Scaffold(
         topBar = {
@@ -52,6 +64,25 @@ fun SettingsScreen(settings: Settings, onBack: () -> Unit) {
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp),
             )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { pickFolder.launch(downloadFolder?.let(Uri::parse)) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Download folder", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        downloadFolder?.let(Storage::folderLabel) ?: "Not chosen yet; you'll be asked on your first download",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(onClick = { pickFolder.launch(downloadFolder?.let(Uri::parse)) }) {
+                    Text(if (downloadFolder == null) "Choose" else "Change")
+                }
+            }
             Text(
                 "When a file is already in the download folder",
                 style = MaterialTheme.typography.bodyMedium,

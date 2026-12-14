@@ -1,19 +1,20 @@
 package dev.megaclient.ui.player
 
 import android.app.Application
-import android.net.Uri
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dev.megaclient.AppGraph
 import dev.megaclient.sdk.FileKind
+import dev.megaclient.sdk.MegaStreamDataSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,12 +23,11 @@ import nz.mega.sdk.MegaApiJava
 import nz.mega.sdk.MegaCancelToken
 import nz.mega.sdk.MegaSearchFilter
 import nz.mega.sdk.MegaSearchPage
-import java.io.IOException
 
 /**
- * Plays the tapped item as soon as its own stream link is known, then fills in the rest of the
- * folder's queue with lazy `mega://<handle>` items. Their links are resolved only when the player
- * opens them, so queue size never delays playback.
+ * Plays the tapped item straight away, then fills in the rest of the folder's queue. Every item is
+ * a `mega://<handle>` URI read through [MegaStreamDataSource], so nothing is looked up for an item
+ * until the player opens it, and queue size never delays playback.
  */
 @OptIn(UnstableApi::class)
 class PlayerViewModel(
@@ -42,32 +42,39 @@ class PlayerViewModel(
 
     private val queueToken = MegaCancelToken.createInstance()
 
-    private val dataSourceFactory = ResolvingDataSource.Factory(DefaultDataSource.Factory(app)) { spec ->
-        if (spec.uri.scheme != LAZY_SCHEME) return@Factory spec
-        val target = spec.uri.host?.toLongOrNull() ?: throw IOException("Bad item ${spec.uri}")
-        // Runs on the player's loader thread, which may block.
-        val link = graph.streaming.linkBlocking(target) ?: throw IOException("Cannot stream $target")
-        spec.withUri(Uri.parse(link))
-    }
-
     val player: ExoPlayer = ExoPlayer.Builder(app)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        .setMediaSourceFactory(DefaultMediaSourceFactory(MegaStreamDataSource.Factory(graph.sdk)))
         .build()
+        .apply {
+            addListener(object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    Log.w(TAG, "Playback failed", error)
+                    val cause = generateSequence(error.cause) { it.cause }.lastOrNull()?.message
+                    _error.value = "Can't play this file (${error.errorCodeName})" + (cause?.let { "\n$it" } ?: "")
+                }
+
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    _error.value = null
+                }
+            })
+        }
 
     init {
         viewModelScope.launch {
             graph.session.awaitReady()
             val name = graph.sdk.read { getNodeByHandle(handle)?.name } ?: ""
-            val link = graph.streaming.linkFor(handle)
-            if (link == null) {
-                _error.value = "Could not start streaming"
-                return@launch
-            }
-            player.setMediaItem(item(handle, name, Uri.parse(link)))
+            player.setMediaItem(item(handle, name))
             player.prepare()
             player.play()
             buildQueue(FileKind.of(name))
         }
+    }
+
+    /** After an error, tries the current item again from where it stopped. */
+    fun retry() {
+        _error.value = null
+        player.prepare()
+        player.play()
     }
 
     private suspend fun buildQueue(kind: FileKind) {
@@ -88,14 +95,14 @@ class PlayerViewModel(
 
         val index = siblings.indexOfFirst { it.first == handle }
         if (index < 0) return
-        val before = siblings.take(index).map { (h, n) -> item(h, n, Uri.parse("$LAZY_SCHEME://$h")) }
-        val after = siblings.drop(index + 1).map { (h, n) -> item(h, n, Uri.parse("$LAZY_SCHEME://$h")) }
+        val before = siblings.take(index).map { (h, n) -> item(h, n) }
+        val after = siblings.drop(index + 1).map { (h, n) -> item(h, n) }
         if (before.isNotEmpty()) player.addMediaItems(0, before)
         if (after.isNotEmpty()) player.addMediaItems(after)
     }
 
-    private fun item(handle: Long, name: String, uri: Uri) = MediaItem.Builder()
-        .setUri(uri)
+    private fun item(handle: Long, name: String) = MediaItem.Builder()
+        .setUri(MegaStreamDataSource.uriFor(handle))
         .setMediaId(handle.toString())
         .setMediaMetadata(MediaMetadata.Builder().setTitle(name).build())
         .build()
@@ -106,7 +113,7 @@ class PlayerViewModel(
     }
 
     private companion object {
-        const val LAZY_SCHEME = "mega"
+        const val TAG = "Player"
         const val MAX_QUEUE = 500L
     }
 }

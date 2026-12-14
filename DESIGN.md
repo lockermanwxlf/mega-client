@@ -71,9 +71,9 @@ Turn on SDK logging (`MegaApiJava.setLogLevel(LOG_LEVEL_DEBUG)` plus a logger) a
 
 ### D. Video and audio
 
-- **Play first, build the queue later.** Resolve only the tapped item, then start playback. The rest of the queue uses lazy URIs (`mega://<handle>`), resolved by a Media3 `ResolvingDataSource` when ExoPlayer actually opens the item.
-- **Start the HTTP server once at login**, not on each open.
-- Option for later: skip the local HTTP server completely and write a Media3 `DataSource` over `startStreaming(node, startPos, size, listener)` and `onTransferData` (return `false` to cancel). Combine it with `setStreamingMinimumRate`. The app uses neither. Streaming uses the SDK's direct-read path, not the transfer queue, so once nothing is holding the lock it isn't stuck behind your transfers.
+- **Play first, build the queue later.** Start the tapped item at once, then fill in the rest of the queue. Every item is a `mega://<handle>` URI, so nothing is looked up for an item until ExoPlayer opens it.
+- **No local HTTP server.** The app reads media through a Media3 `DataSource` (`MegaStreamDataSource`) over `startStreaming(node, startPos, size, listener)` and `onTransferData`. `startStreaming` only queues a request and doesn't take `sdkMutex`, and there's no port to clash with the official app's server. Data arrives on the SDK thread, which must not block, so the source asks for bounded chunks (256 KiB growing to 4 MiB, two at a time, at most 16 MiB ahead of playback) instead of throttling the callback. Closing or seeking cancels outstanding chunks.
+- **Show playback errors.** A failed item shows the error and a Retry button, rather than a black screen.
 
 ### E. Startup
 

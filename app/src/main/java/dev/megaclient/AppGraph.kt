@@ -4,13 +4,13 @@ import android.app.Application
 import dev.megaclient.data.SnapshotCache
 import dev.megaclient.sdk.NodeAttributeLoader
 import dev.megaclient.sdk.SdkGateway
-import dev.megaclient.sdk.StreamingServer
 import dev.megaclient.session.SessionManager
 import dev.megaclient.transfers.TransferEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import dev.megaclient.settings.Settings
+import mega.privacy.android.data.filewrapper.FileWrapper
 import java.io.File
 
 /** Process-wide singletons, built once in [MegaClientApp]. */
@@ -18,8 +18,7 @@ class AppGraph(app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val sdk = SdkGateway(app, scope)
     val snapshots = SnapshotCache(File(app.filesDir, "snapshots"))
-    val streaming = StreamingServer(sdk)
-    val session = SessionManager(app, sdk, snapshots, streaming, scope)
+    val session = SessionManager(app, sdk, snapshots, scope)
     val thumbnails = NodeAttributeLoader(sdk, scope, File(app.cacheDir, "thumbnails"), NodeAttributeLoader.Kind.THUMBNAIL, concurrency = 6)
     val previews = NodeAttributeLoader(sdk, scope, File(app.cacheDir, "previews"), NodeAttributeLoader.Kind.PREVIEW, concurrency = 2)
     val settings = Settings(app)
@@ -39,6 +38,8 @@ class MegaClientApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Before anything loads the SDK: its file access goes through this class.
+        FileWrapper.init(this)
         graph = AppGraph(this)
         dev.megaclient.transfers.TransferService.ensureChannel(this)
         graph.session.resume()

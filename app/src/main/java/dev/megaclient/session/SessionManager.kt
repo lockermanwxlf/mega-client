@@ -5,7 +5,6 @@ import android.util.Log
 import dev.megaclient.data.SnapshotCache
 import dev.megaclient.sdk.SdkException
 import dev.megaclient.sdk.SdkGateway
-import dev.megaclient.sdk.StreamingServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,7 +39,6 @@ class SessionManager(
     context: Context,
     private val sdk: SdkGateway,
     private val snapshots: SnapshotCache,
-    private val streaming: StreamingServer,
     private val scope: CoroutineScope,
 ) {
     private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
@@ -139,7 +137,6 @@ class SessionManager(
         snapshots.rootHandle = root
         _rootHandle.value = root
         _state.value = SessionState.Ready
-        scope.launch { runCatching { streaming.start() } }
     }
 
     /** Ends the session on the server and removes everything stored locally for it. */
@@ -155,7 +152,6 @@ class SessionManager(
         snapshots.clear()
         snapshots.rootHandle = null
         _rootHandle.value = null
-        streaming.stop()
         sdk.resetNodesCurrent()
     }
 

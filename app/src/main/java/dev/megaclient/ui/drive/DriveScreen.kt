@@ -55,7 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -74,10 +74,7 @@ import dev.megaclient.sdk.NodeAttributeLoader
 import dev.megaclient.sdk.NodeRow
 import dev.megaclient.session.SessionState
 import dev.megaclient.util.Storage
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,53 +90,57 @@ fun DriveScreen(
     onSignOut: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val state by viewModel.state.collectAsStateWithLifecycle()
     val session by graph.session.state.collectAsStateWithLifecycle()
     val transfers by graph.transfers.snapshot.collectAsStateWithLifecycle()
     var menuOpen by remember { mutableStateOf(false) }
     var uploadMenuOpen by remember { mutableStateOf(false) }
 
-    fun requireAllFilesAccess(): Boolean {
-        if (Storage.hasAllFilesAccess()) return true
-        Toast.makeText(context, "Allow access to all files, then try again.", Toast.LENGTH_LONG).show()
-        context.startActivity(Storage.allFilesAccessIntent(context))
-        return false
-    }
-
+    // Uploads read the picked documents and folders directly through their content URIs.
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         val parent = state.folderHandle ?: return@rememberLauncherForActivityResult
         uri ?: return@rememberLauncherForActivityResult
-        val path = Storage.treeUriToPath(uri)
-        if (path == null) {
-            Toast.makeText(context, "Pick a folder on device storage or an SD card.", Toast.LENGTH_LONG).show()
-        } else if (requireAllFilesAccess()) {
-            graph.transfers.upload(listOf(path), parent)
-            Toast.makeText(context, "Upload started", Toast.LENGTH_SHORT).show()
-        }
+        Storage.keepReadAccess(context, listOf(uri))
+        graph.transfers.upload(listOf(uri.toString()), parent)
+        Toast.makeText(context, "Upload started", Toast.LENGTH_SHORT).show()
     }
 
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         val parent = state.folderHandle ?: return@rememberLauncherForActivityResult
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        scope.launch {
-            val direct = uris.mapNotNull { Storage.documentUriToPath(it) }
-            if (direct.size == uris.size && Storage.hasAllFilesAccess()) {
-                graph.transfers.upload(direct, parent)
-            } else {
-                // No usable path (or no permission to read it): copy into the cache and let the
-                // SDK delete the copy once it is uploaded.
-                val copies = withContext(Dispatchers.IO) { uris.mapNotNull { Storage.copyToCache(context, it)?.path } }
-                if (copies.isNotEmpty()) graph.transfers.upload(copies, parent, temporarySources = true)
-            }
-            Toast.makeText(context, "Upload started", Toast.LENGTH_SHORT).show()
-        }
+        Storage.keepReadAccess(context, uris)
+        graph.transfers.upload(uris.map { it.toString() }, parent)
+        Toast.makeText(context, "Upload started", Toast.LENGTH_SHORT).show()
+    }
+
+    fun startDownload(handle: Long, name: String, folder: String) {
+        graph.transfers.download(listOf(handle), folder, name)
+        Toast.makeText(context, "Downloading to ${Storage.folderLabel(folder)}", Toast.LENGTH_SHORT).show()
+    }
+
+    // The item waiting for a download folder to be picked; saved across configuration changes.
+    var pendingHandle by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pendingName by rememberSaveable { mutableStateOf("") }
+
+    val pickDownloadFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        val handle = pendingHandle
+        pendingHandle = null
+        if (uri == null || handle == null) return@rememberLauncherForActivityResult
+        Storage.setDownloadFolder(context, graph.settings, uri)
+        startDownload(handle, pendingName, uri.toString())
     }
 
     fun download(row: NodeRow) {
-        if (!requireAllFilesAccess()) return
-        graph.transfers.download(listOf(row.handle), Storage.defaultDownloadDir().path, row.name)
-        Toast.makeText(context, "Downloading to Download/mega-client", Toast.LENGTH_SHORT).show()
+        val folder = Storage.usableDownloadFolder(context, graph.settings)
+        if (folder != null) {
+            startDownload(row.handle, row.name, folder)
+        } else {
+            // First download (or the folder's access was lost): ask where downloads go.
+            pendingHandle = row.handle
+            pendingName = row.name
+            Toast.makeText(context, "Choose a folder for downloads", Toast.LENGTH_SHORT).show()
+            pickDownloadFolder.launch(null)
+        }
     }
 
     Scaffold(
@@ -176,12 +177,6 @@ fun DriveScreen(
                     Box {
                         IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, "More") }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            if (!Storage.hasAllFilesAccess()) {
-                                DropdownMenuItem(text = { Text("Allow file access") }, onClick = {
-                                    menuOpen = false
-                                    context.startActivity(Storage.allFilesAccessIntent(context))
-                                })
-                            }
                             DropdownMenuItem(text = { Text("Settings") }, onClick = {
                                 menuOpen = false
                                 onOpenSettings()

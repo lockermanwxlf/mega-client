@@ -51,6 +51,8 @@ data class BatchRecord(
     val skippedFiles: Long = 0,
     val skippedBytes: Long = 0,
     val error: String? = null,
+    /** Download only: files being written from bytes already on the device, not by the SDK. */
+    val local: List<PlanEntry> = emptyList(),
     val createdAt: Long = System.currentTimeMillis(),
     val finishedAt: Long? = null,
 )

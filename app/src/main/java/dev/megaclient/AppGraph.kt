@@ -9,6 +9,8 @@ import dev.megaclient.sdk.OriginalFiles
 import dev.megaclient.sdk.VideoCache
 import dev.megaclient.sdk.SdkGateway
 import dev.megaclient.session.SessionManager
+import dev.megaclient.transfers.LocalCopies
+import dev.megaclient.transfers.LocalSource
 import dev.megaclient.transfers.TransferEngine
 import dev.megaclient.update.Updater
 import kotlinx.coroutines.CoroutineScope
@@ -59,7 +61,8 @@ class AppGraph(app: Application) {
     val originals = OriginalFiles(sdk, File(app.cacheDir, "originals")) { settings.photoCacheLimit.value }
     val videoCache by lazy { VideoCache(app, File(app.cacheDir, "video"), settings.videoCacheLimit.value) }
     val updater = Updater(app, settings, scope)
-    val transfers = TransferEngine(app, sdk, session, settings, scope)
+    val localCopies = LocalCopies(File(app.filesDir, "local-copies.json"), scope)
+    val transfers = TransferEngine(app, sdk, session, settings, scope, localCopies, ::localSource)
     val recents = Recents(sdk, session, scope, File(app.filesDir, "recents"))
     val notes = NoteToSelf(app, sdk, session, transfers, scope)
 
@@ -71,9 +74,39 @@ class AppGraph(app: Application) {
         settings.setRecentsTabs(emptyList())
         notes.clear()
         thumbnails.clear()
+        localCopies.clear()
         clearPreviews()
         originals.clear()
         videoCache.clear()
+    }
+
+    /**
+     * Bytes of a file already on the device, for a download to reuse instead of fetching them
+     * again: an opened photo or text file, an earlier download, or what was streamed of a video.
+     */
+    private fun localSource(handle: Long, size: Long): LocalSource? {
+        originals.cached(handle)?.takeIf { it.length() == size }?.let { file ->
+            return LocalSource(size) { file.inputStream() }
+        }
+        localCopies.find(handle, size)?.let { uri ->
+            return LocalSource(size) { openLocal(uri) }
+        }
+        val cached = videoCache.cachedBytes(handle)
+        if (cached >= MIN_REUSED_BYTES) return LocalSource(cached) { videoCache.openFull(sdk, handle) }
+        return null
+    }
+
+    private fun openLocal(uri: String): java.io.InputStream {
+        if (FileWrapper.isPath(uri)) return File(uri).inputStream()
+        val fd = FileWrapper.getFromUri(uri)?.getFileDescriptor(false)?.takeIf { it >= 0 }
+            ?: throw java.io.IOException("Can't read $uri")
+        return android.os.ParcelFileDescriptor.AutoCloseInputStream(android.os.ParcelFileDescriptor.adoptFd(fd))
+    }
+
+    /** The downloaded copy of a video or song, for the player; null if there's none. Does I/O. */
+    fun downloadedCopy(handle: Long): android.net.Uri? {
+        val size = sdk.api.getNodeByHandle(handle)?.size ?: return null
+        return localCopies.playable(handle, size)
     }
 
     fun clearPreviews() {
@@ -95,6 +128,9 @@ class AppGraph(app: Application) {
 }
 
 private const val PREVIEW_CACHE = 500L * 1000 * 1000
+
+/** Less than this already on the device isn't worth reading a download through the cache for. */
+private const val MIN_REUSED_BYTES = 1L * 1000 * 1000
 
 class MegaClientApp : Application() {
     lateinit var graph: AppGraph

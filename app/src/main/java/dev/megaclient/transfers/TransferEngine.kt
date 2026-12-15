@@ -3,6 +3,7 @@ package dev.megaclient.transfers
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.util.Log
 import dev.megaclient.settings.ExistingFileAction
 import dev.megaclient.settings.Settings
@@ -105,6 +106,10 @@ class TransferEngine(
     private val session: SessionManager,
     private val settings: Settings,
     private val scope: CoroutineScope,
+    /** Where finished downloads of videos and songs were saved. */
+    private val copies: LocalCopies,
+    /** Bytes of a file already on the device, if any are worth reusing. Does I/O. */
+    private val localSource: (handle: Long, size: Long) -> LocalSource?,
 ) {
     private val store = BatchStore(File(context.filesDir, "transfers"))
     private val active = ConcurrentHashMap<String, ActiveBatch>()
@@ -113,6 +118,9 @@ class TransferEngine(
     private val pumpSignal = Channel<Unit>(Channel.CONFLATED)
     private val pumpMutex = Mutex()
     private val folderCreation = Semaphore(FOLDER_CREATE_CONCURRENCY)
+    private val localCopying = Semaphore(LOCAL_COPY_CONCURRENCY)
+    // Local copies show in the live list under negative tags, apart from the SDK's.
+    private val localTags = AtomicInteger(0)
 
     @Volatile
     private var dirty = true
@@ -152,7 +160,11 @@ class TransferEngine(
 
         var reader: BufferedReader? = null
 
+        /** Files being written from bytes on the device, by source handle. */
+        val local = ConcurrentHashMap(record.local.associateBy { it.src })
+
         fun withCounters(): BatchRecord = record.copy(
+            local = local.values.toList(),
             completedFiles = completed.get(),
             failedFiles = failed.get(),
             completedBytes = completedBytes.get(),
@@ -182,6 +194,7 @@ class TransferEngine(
             if (e.errorCode == MegaError.API_OK) {
                 batch.completed.incrementAndGet()
                 batch.completedBytes.addAndGet(transfer.totalBytes)
+                if (transfer.type == MegaTransfer.TYPE_DOWNLOAD) remember(transfer)
             } else if (!batch.cancelled) {
                 batch.failed.incrementAndGet()
                 Log.w(TAG, "Transfer failed: ${transfer.fileName}: ${e.errorString} (${e.errorCode})")
@@ -204,6 +217,23 @@ class TransferEngine(
             currentFolder: String?,
             currentFileLeafName: String?,
         ) = Unit
+
+        /** Notes where a video or song was saved, so playing it later reads that copy. */
+        private fun remember(transfer: MegaTransfer) {
+            val name = transfer.fileName ?: return
+            val kind = dev.megaclient.sdk.FileKind.of(name)
+            if (kind != dev.megaclient.sdk.FileKind.VIDEO && kind != dev.megaclient.sdk.FileKind.AUDIO) return
+            val parent = transfer.parentPath ?: return
+            val handle = transfer.nodeHandle
+            val size = transfer.totalBytes
+            // For a SAF folder the SDK reports "<folder URI>/<name>", which isn't a document URI:
+            // look the file up in its folder instead, off the SDK thread.
+            scope.launch(Dispatchers.IO) {
+                val uri = if (FileWrapper.isPath(parent)) File(parent, name).path
+                else FileWrapper.getFromUri(parent)?.getChildByName(name)
+                if (uri != null) copies.put(handle, uri, size)
+            }
+        }
 
         private fun track(transfer: MegaTransfer) {
             val batch = batchOf(transfer) ?: return
@@ -322,7 +352,10 @@ class TransferEngine(
         for (batch in active.values.toList()) {
             when (batch.record.phase) {
                 BatchPhase.PREPARING -> scope.launch { prepare(batch) }
-                BatchPhase.TRANSFERRING -> reconcile(batch)
+                BatchPhase.TRANSFERRING -> {
+                    reconcile(batch)
+                    resumeLocal(batch)
+                }
                 else -> Unit
             }
         }
@@ -338,8 +371,8 @@ class TransferEngine(
         val queued = runCatching {
             sdk.read { transfers.orEmpty().count { it.appData == batch.appData && !it.isFinished } }
         }.getOrNull() ?: return
-        batch.inFlight.set(queued)
-        val done = (batch.record.cursor - queued - batch.failed.get()).coerceAtLeast(0)
+        batch.inFlight.set(queued + batch.local.size)
+        val done = (batch.record.cursor - queued - batch.local.size - batch.failed.get()).coerceAtLeast(0)
         batch.completed.set(done)
         batch.lastEventAt = System.currentTimeMillis()
         dirty = true
@@ -606,6 +639,21 @@ class TransferEngine(
                 }
                 api.startUpload(entry.src, node, batch.token, options)
             } else {
+                val local = runCatching { localSource(node.handle, node.size) }.getOrNull()
+                if (local != null) {
+                    copyLocal(batch, entry, node.name ?: "", node.handle, node.size, local)
+                    continue
+                }
+                startDownload(batch, node, entry)
+            }
+        }
+        batch.record = batch.record.copy(cursor = batch.record.cursor + entries.size)
+        store.save(batch.withCounters())
+        dirty = true
+        entries.size
+    }
+
+    private fun startDownload(batch: ActiveBatch, node: MegaNode, entry: PlanEntry) {
                 // The destination is a folder: a SAF document URI, or a path ending in a separator
                 // (a legacy batch). The SDK names the file after the node.
                 val (check, resolution) = when (batch.record.existingFiles) {
@@ -618,13 +666,127 @@ class TransferEngine(
                         MegaTransfer.COLLISION_CHECK_ASSUMEDIFFERENT to MegaTransfer.COLLISION_RESOLUTION_NEW_WITH_N
                 }
                 val folder = if (FileWrapper.isPath(entry.dst)) entry.dst.trimEnd('/') + "/" else entry.dst
-                api.startDownload(node, folder, null, batch.appData, false, batch.token, check, resolution)
+                sdk.api.startDownload(node, folder, null, batch.appData, false, batch.token, check, resolution)
+    }
+
+    // ---- Copying from bytes already on the device ----------------------------------------------
+
+    /** Restarts, after a restart of the app, the copies that were under way. */
+    private suspend fun resumeLocal(batch: ActiveBatch) {
+        for (entry in batch.local.values.toList()) {
+            val node = sdk.read { getNodeByHandle(entry.src.toLong()) }
+            val source = node?.let { runCatching { localSource(it.handle, it.size) }.getOrNull() }
+            when {
+                node == null -> {
+                    batch.local.remove(entry.src)
+                    batch.inFlight.updateAndGet { (it - 1).coerceAtLeast(0) }
+                    batch.failed.incrementAndGet()
+                }
+                source != null -> copyLocal(batch, entry, node.name ?: "", node.handle, node.size, source)
+                else -> {
+                    // What was on the device is gone (the cache was cleared): download it all.
+                    batch.local.remove(entry.src)
+                    startDownload(batch, node, entry)
+                }
             }
         }
-        batch.record = batch.record.copy(cursor = batch.record.cursor + entries.size)
-        store.save(batch.withCounters())
         dirty = true
-        entries.size
+    }
+
+    /**
+     * Writes a download from [source] instead of having the SDK fetch it: only what isn't on the
+     * device is fetched. The caller has counted it in flight.
+     */
+    private fun copyLocal(batch: ActiveBatch, entry: PlanEntry, name: String, handle: Long, size: Long, source: LocalSource) {
+        batch.local[entry.src] = entry
+        val tag = localTags.decrementAndGet()
+        scope.launch(Dispatchers.IO) {
+            var ok = false
+            try {
+                localCopying.withPermit { ok = writeLocal(batch, entry, name, handle, size, source, tag) }
+            } catch (e: Exception) {
+                if (!batch.cancelled) Log.w(TAG, "Copy from the device failed: $name", e)
+            } finally {
+                live.remove(tag)
+                batch.local.remove(entry.src)
+                batch.lastEventAt = System.currentTimeMillis()
+                batch.inFlight.updateAndGet { (it - 1).coerceAtLeast(0) }
+                if (ok) {
+                    batch.completed.incrementAndGet()
+                    batch.completedBytes.addAndGet(size)
+                } else if (!batch.cancelled) {
+                    batch.failed.incrementAndGet()
+                }
+                dirty = true
+                pumpSignal.trySend(Unit)
+            }
+        }
+    }
+
+    private suspend fun writeLocal(
+        batch: ActiveBatch,
+        entry: PlanEntry,
+        name: String,
+        handle: Long,
+        size: Long,
+        source: LocalSource,
+        tag: Int,
+    ): Boolean {
+        val dir = FileWrapper.getFromUri(entry.dst)?.takeIf { it.isFolder() }
+            ?: throw IOException("The download folder can't be opened")
+        val tempName = ".mcpart-$handle"
+        dir.getChildByName(tempName)?.let { FileWrapper.getFromUri(it)?.deleteFile() }
+        val temp = dir.createChildFile(tempName, isFolder = false) ?: throw IOException("Can't create $tempName")
+        var saved = false
+        try {
+            val fd = temp.getFileDescriptor(true)?.takeIf { it >= 0 } ?: throw IOException("Can't write $tempName")
+            var done = 0L
+            val started = System.currentTimeMillis()
+            var shown = 0L
+            ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.adoptFd(fd)).use { out ->
+                source.open().use { input ->
+                    val buffer = ByteArray(COPY_BUFFER)
+                    while (true) {
+                        if (batch.cancelled) return false
+                        while (paused && !batch.cancelled) delay(PAUSE_POLL_MS)
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                        done += n
+                        val now = System.currentTimeMillis()
+                        if (now - shown > LIVE_UPDATE_MS) {
+                            shown = now
+                            val elapsed = (now - started).coerceAtLeast(1)
+                            live[tag] = LiveTransfer(batch.record.id, name, false, done, size, done * 1000 / elapsed)
+                            batch.lastEventAt = now
+                            dirty = true
+                        }
+                    }
+                }
+            }
+            if (done != size) throw IOException("Copied $done of $size bytes")
+            val replace = batch.record.existingFiles == ExistingFileAction.REPLACE
+            val target = if (replace) safeName(name) else freeName(dir, safeName(name))
+            val result = temp.renameOverwrite(dir.getUri(), target, replace) ?: throw IOException("Can't name the file $target")
+            if (dev.megaclient.sdk.FileKind.of(name).let { it == dev.megaclient.sdk.FileKind.VIDEO || it == dev.megaclient.sdk.FileKind.AUDIO }) {
+                copies.put(handle, result.getUri(), size)
+            }
+            saved = true
+            return true
+        } finally {
+            if (!saved) temp.deleteFile()
+        }
+    }
+
+    /** [name], or "name (1).ext" and so on if a file by that name is already there. */
+    private fun freeName(dir: FileWrapper, name: String): String {
+        if (dir.getChildByName(name) == null) return name
+        val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+        val base = name.substring(0, dot)
+        val ext = name.substring(dot)
+        var n = 1
+        while (dir.getChildByName("$base ($n)$ext") != null) n++
+        return "$base ($n)$ext"
     }
 
     /**
@@ -738,6 +900,10 @@ class TransferEngine(
         private const val STALL_RECONCILE_MS = 15_000L
         private const val MAX_HISTORY = 50
         private const val MAX_LIVE_SHOWN = 20
+        private const val LOCAL_COPY_CONCURRENCY = 2
+        private const val COPY_BUFFER = 256 * 1024
+        private const val LIVE_UPDATE_MS = 250L
+        private const val PAUSE_POLL_MS = 500L
 
         fun safeName(name: String?): String =
             (name ?: "unnamed").replace(Regex("[\\\\/:*?\"<>|\\u0000]"), "_").ifBlank { "unnamed" }

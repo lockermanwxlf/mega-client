@@ -274,6 +274,6 @@ class MegaStreamDataSource(
 
         fun uriFor(handle: Long): Uri = Uri.parse("$SCHEME://$handle")
 
-        private fun handleOf(uri: Uri): Long? = if (uri.scheme == SCHEME) uri.host?.toLongOrNull() else null
+        fun handleOf(uri: Uri): Long? = if (uri.scheme == SCHEME) uri.host?.toLongOrNull() else null
     }
 }

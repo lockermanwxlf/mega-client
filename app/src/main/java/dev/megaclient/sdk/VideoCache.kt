@@ -6,6 +6,12 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceInputStream
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.FileDataSource
+import androidx.media3.datasource.ResolvingDataSource
+import java.io.InputStream
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheEvictor
@@ -32,12 +38,44 @@ class VideoCache(context: Context, dir: File, maxBytes: Long) {
     /** Writes bytes the player fetched but didn't read; one at a time, off the player's threads. */
     private val spillWriter = Executors.newSingleThreadExecutor { Thread(it, "VideoCacheSpill") }
 
-    /** Reads `mega://` URIs through the cache, streaming from MEGA what isn't cached. */
-    fun dataSourceFactory(sdk: SdkGateway): DataSource.Factory = CacheDataSource.Factory()
-        .setCache(cache)
-        .setUpstreamDataSourceFactory(MegaStreamDataSource.Factory(sdk) { uri, segments -> keep(uri, segments) })
-        // A broken cache shouldn't stop playback: fall back to streaming.
-        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    /**
+     * Reads `mega://` URIs through the cache, streaming from MEGA what isn't cached. A file that
+     * was downloaded to the device ([downloaded] gives its URI) is played from there instead.
+     */
+    fun dataSourceFactory(context: Context, sdk: SdkGateway, downloaded: (handle: Long) -> Uri?): DataSource.Factory {
+        val streamed = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(MegaStreamDataSource.Factory(sdk) { uri, segments -> keep(uri, segments) })
+            // A broken cache shouldn't stop playback: fall back to streaming.
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        // content:// and file:// go to the platform; anything else (mega://) to [streamed].
+        val any = DefaultDataSource.Factory(context, streamed)
+        // Runs on the loader thread when a file is opened, so the lookup's I/O is fine there.
+        return ResolvingDataSource.Factory(any) { spec ->
+            val local = MegaStreamDataSource.handleOf(spec.uri)?.let(downloaded)
+            if (local != null) spec.withUri(local) else spec
+        }
+    }
+
+    /** How many bytes of [handle] are cached. */
+    fun cachedBytes(handle: Long): Long =
+        cache.getCachedSpans(MegaStreamDataSource.uriFor(handle).toString()).filter { it.isCached }.sumOf { it.length }
+
+    /**
+     * The whole of [handle], read from the cache where it has the bytes and streamed from MEGA
+     * where it doesn't, so only the missing parts use transfer quota. Doesn't add to the cache.
+     */
+    fun openFull(sdk: SdkGateway, handle: Long): InputStream {
+        val source = CacheDataSource(
+            cache,
+            MegaStreamDataSource(sdk, null),
+            FileDataSource(),
+            null,
+            CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR,
+            null,
+        )
+        return DataSourceInputStream(source, DataSpec(MegaStreamDataSource.uriFor(handle)))
+    }
 
     /**
      * Stores bytes that were fetched ahead of playback but not played, so they aren't fetched,

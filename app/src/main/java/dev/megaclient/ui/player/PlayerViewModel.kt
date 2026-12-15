@@ -47,7 +47,7 @@ class PlayerViewModel(
     private val queueToken = MegaCancelToken.createInstance()
 
     val player: ExoPlayer = ExoPlayer.Builder(app)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(graph.videoCache.dataSourceFactory(graph.sdk)))
+        .setMediaSourceFactory(DefaultMediaSourceFactory(graph.videoCache.dataSourceFactory(app, graph.sdk, graph::downloadedCopy)))
         .build()
         .apply {
             addListener(object : Player.Listener {

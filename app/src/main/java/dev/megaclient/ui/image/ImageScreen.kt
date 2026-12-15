@@ -1,6 +1,8 @@
 package dev.megaclient.ui.image
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -24,6 +26,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,6 +51,7 @@ import dev.megaclient.ui.media.MediaInfoSheet
 import dev.megaclient.ui.media.MediaTopBar
 import dev.megaclient.ui.media.loadMediaDetails
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import nz.mega.sdk.MegaApiJava
 import nz.mega.sdk.MegaSearchFilter
 import nz.mega.sdk.MegaSearchPage
@@ -191,6 +195,7 @@ private fun PhotoPage(
 
     var scale by remember(handle) { mutableFloatStateOf(1f) }
     var offset by remember(handle) { mutableStateOf(Offset.Zero) }
+    val zoomAnimation = rememberCoroutineScope()
     val transform = rememberTransformableState { zoom, pan, _ ->
         scale = (scale * zoom).coerceIn(1f, 6f)
         offset = if (scale == 1f) Offset.Zero else offset + pan
@@ -210,7 +215,27 @@ private fun PhotoPage(
                 .fillMaxSize()
                 // One-finger drags only pan a zoomed photo; otherwise they swipe the pager.
                 .transformable(transform, canPan = { scale > 1f })
-                .pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { onTap() },
+                        // Zooms in on the tapped point, or back out to the whole photo.
+                        onDoubleTap = { tap ->
+                            val fromScale = scale
+                            val fromOffset = offset
+                            val toScale = if (scale > 1f) 1f else DOUBLE_TAP_ZOOM
+                            // Keep the tapped point under the finger: scaling is about the centre.
+                            val centre = Offset(size.width / 2f, size.height / 2f)
+                            val toOffset = if (toScale == 1f) Offset.Zero else (tap - centre) * (1f - toScale)
+                            onZoomed(toScale > 1f)
+                            zoomAnimation.launch {
+                                animate(0f, 1f, animationSpec = tween(DOUBLE_TAP_MS)) { t, _ ->
+                                    scale = fromScale + (toScale - fromScale) * t
+                                    offset = fromOffset + (toOffset - fromOffset) * t
+                                }
+                            }
+                        },
+                    )
+                }
                 .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
         ) {
             val standIn = thumbnail
@@ -296,4 +321,6 @@ private suspend fun siblingPhotos(graph: AppGraph, handle: Long): List<Photo> {
 
 private const val MAX_DIMENSION = 4096
 private const val NEIGHBOURS = 3
+private const val DOUBLE_TAP_ZOOM = 2.5f
+private const val DOUBLE_TAP_MS = 150
 private const val MAX_PHOTOS = 5000L

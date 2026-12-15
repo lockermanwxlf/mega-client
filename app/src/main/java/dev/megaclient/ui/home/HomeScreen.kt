@@ -88,6 +88,7 @@ fun HomeScreen(
     onOpenFolder: (Long) -> Unit,
     onOpenVideo: (handle: Long, parent: Long) -> Unit,
     onOpenImage: (Long) -> Unit,
+    onOpenFile: (Long) -> Unit,
     onOpenSettings: () -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -107,7 +108,7 @@ fun HomeScreen(
         when (file.kind) {
             FileKind.VIDEO, FileKind.AUDIO -> onOpenVideo(file.handle, bucket.parent)
             FileKind.IMAGE -> onOpenImage(file.handle)
-            else -> download(file.handle, file.name)
+            else -> onOpenFile(file.handle)
         }
     }
 

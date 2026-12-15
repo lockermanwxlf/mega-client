@@ -85,6 +85,7 @@ fun DriveScreen(
     onOpenFolder: (Long) -> Unit,
     onOpenVideo: (handle: Long, parent: Long) -> Unit,
     onOpenImage: (Long) -> Unit,
+    onOpenFile: (Long) -> Unit,
     onOpenSettings: () -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -167,7 +168,7 @@ fun DriveScreen(
                                 FileKind.FOLDER -> onOpenFolder(row.handle)
                                 FileKind.VIDEO, FileKind.AUDIO -> state.folderHandle?.let { onOpenVideo(row.handle, it) }
                                 FileKind.IMAGE -> onOpenImage(row.handle)
-                                else -> download(row)
+                                else -> onOpenFile(row.handle)
                             }
                         },
                         onDownload = ::download,

@@ -93,6 +93,7 @@ fun NotesScreen(
     onOpenFolder: (Long) -> Unit,
     onOpenVideo: (handle: Long, parent: Long) -> Unit,
     onOpenImage: (Long) -> Unit,
+    onOpenFile: (Long) -> Unit,
     onOpenSettings: () -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -117,7 +118,7 @@ fun NotesScreen(
         when (note.kind) {
             FileKind.VIDEO, FileKind.AUDIO -> onOpenVideo(note.handle, folder)
             FileKind.IMAGE -> onOpenImage(note.handle)
-            else -> download(note.handle, note.name)
+            else -> onOpenFile(note.handle)
         }
     }
 

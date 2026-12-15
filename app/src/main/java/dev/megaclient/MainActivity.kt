@@ -56,6 +56,7 @@ import androidx.navigation.navArgument
 import dev.megaclient.session.SessionState
 import dev.megaclient.ui.drive.DriveScreen
 import dev.megaclient.ui.drive.DriveViewModel
+import dev.megaclient.ui.file.FileScreen
 import dev.megaclient.ui.image.ImageScreen
 import dev.megaclient.ui.login.LoginScreen
 import dev.megaclient.ui.player.PlayerScreen
@@ -107,6 +108,10 @@ private object Routes {
     const val PLAYER = "player/{handle}/{parent}"
     const val IMAGE = "image/{handle}"
     const val SETTINGS = "settings"
+
+    /** A file that isn't media: its text, or an icon for its type. */
+    const val FILE = "file/{handle}"
+    fun file(handle: Long) = "file/$handle"
 
     fun folder(handle: Long) = "folder/$handle"
     fun player(handle: Long, parent: Long) = "player/$handle/$parent"
@@ -170,6 +175,7 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
     val openFolder: (Long) -> Unit = { nav.navigate(Routes.folder(it)) }
     val openVideo: (Long, Long) -> Unit = { h, parent -> nav.navigate(Routes.player(h, parent)) }
     val openImage: (Long) -> Unit = { nav.navigate(Routes.image(it)) }
+    val openFile: (Long) -> Unit = { nav.navigate(Routes.file(it)) }
     val openSettings = { nav.navigate(Routes.SETTINGS) }
 
     // From a photo or video: close it, switch to the Drive tab, and open the folder there.
@@ -194,6 +200,7 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
             onOpenFolder = openFolder,
             onOpenVideo = openVideo,
             onOpenImage = openImage,
+            onOpenFile = openFile,
             onOpenSettings = openSettings,
             onSignOut = onSignOut,
         )
@@ -214,7 +221,7 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
         }
         navigation(route = Tab.HOME.route, startDestination = Tab.HOME.start) {
             composable(Tab.HOME.start) {
-                HomeScreen(graph, openFolder, openVideo, openImage, openSettings, onSignOut)
+                HomeScreen(graph, openFolder, openVideo, openImage, openFile, openSettings, onSignOut)
             }
         }
         navigation(route = Tab.DRIVE.route, startDestination = Tab.DRIVE.start) {
@@ -222,7 +229,7 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
         }
         navigation(route = Tab.NOTES.route, startDestination = Tab.NOTES.start) {
             composable(Tab.NOTES.start) {
-                NotesScreen(graph, openFolder, openVideo, openImage, openSettings, onSignOut)
+                NotesScreen(graph, openFolder, openVideo, openImage, openFile, openSettings, onSignOut)
             }
         }
         navigation(route = Tab.TRANSFERS.route, startDestination = Tab.TRANSFERS.start) {
@@ -248,6 +255,9 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
                 initializer { PlayerViewModel(app, graph, handle, parent) }
             })
             PlayerScreen(graph, vm, onBack = { nav.popBackStack() }, onOpenFolder = showInDrive)
+        }
+        composable(Routes.FILE, arguments = listOf(navArgument("handle") { type = NavType.LongType })) { entry ->
+            FileScreen(graph, entry.arguments!!.getLong("handle"), onBack = { nav.popBackStack() }, onOpenFolder = showInDrive)
         }
         composable(Routes.IMAGE, arguments = listOf(navArgument("handle") { type = NavType.LongType })) { entry ->
             ImageScreen(graph, entry.arguments!!.getLong("handle"), onBack = { nav.popBackStack() }, onOpenFolder = showInDrive)

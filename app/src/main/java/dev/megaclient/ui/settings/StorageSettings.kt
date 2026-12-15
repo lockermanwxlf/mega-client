@@ -81,7 +81,7 @@ fun StorageSettings(graph: AppGraph) {
     )
     CacheRow(
         title = "Full-quality photos",
-        detail = "${size(sizes?.photos)} of ${size(photoLimit)} · photos you've opened, so opening " +
+        detail = "${size(sizes?.photos)} of ${size(photoLimit)} · photos and text files you've opened, so opening " +
             "them again uses no transfer quota",
         onClick = { editing = "photos" },
         onClear = { clear { graph.originals.clear() } },

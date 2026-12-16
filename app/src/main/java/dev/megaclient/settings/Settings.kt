@@ -157,6 +157,16 @@ class Settings(context: Context) {
         _downloadToPrivate.value = private
     }
 
+    private val _privateGallery = MutableStateFlow(prefs.getBoolean(KEY_PRIVATE_GALLERY, false))
+
+    /** Whether private files show as a photo gallery (media only, by folder) instead of a list. */
+    val privateGallery: StateFlow<Boolean> = _privateGallery.asStateFlow()
+
+    fun setPrivateGallery(gallery: Boolean) {
+        prefs.edit().putBoolean(KEY_PRIVATE_GALLERY, gallery).apply()
+        _privateGallery.value = gallery
+    }
+
     private val _lockAfter = MutableStateFlow(prefs.getLong(KEY_LOCK_AFTER, 0L))
 
     /** With the app lock on: how long the app can be out of view before it locks again, in ms. */
@@ -238,6 +248,7 @@ class Settings(context: Context) {
         const val KEY_LOOP_VIDEO = "loop_video"
         const val KEY_LOCK_AFTER = "lock_after"
         const val KEY_DOWNLOAD_TO_PRIVATE = "download_to_private"
+        const val KEY_PRIVATE_GALLERY = "private_gallery"
         const val KEY_SORT_FIELD = "sort_field"
         const val KEY_SORT_DESCENDING = "sort_descending"
         const val KEY_INCLUDE_PREVIEWS = "update_include_previews"

@@ -161,6 +161,8 @@ class MegaClientApp : Application(), coil.ImageLoaderFactory {
         .components {
             add(dev.megaclient.crypto.SealedFileFetcher.Factory(graph.cacheCrypto))
             add(dev.megaclient.crypto.SealedFileFetcher.Key())
+            add(dev.megaclient.privatefiles.PrivateImageFetcher.Factory(graph.privateFiles))
+            add(dev.megaclient.privatefiles.PrivateImageFetcher.Key())
         }
         .build()
 }

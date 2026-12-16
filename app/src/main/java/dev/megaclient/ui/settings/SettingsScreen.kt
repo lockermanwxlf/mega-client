@@ -100,7 +100,7 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
                     Text("Save downloads in private storage", style = MaterialTheme.typography.bodyLarge)
                     Text(
                         "The Download button in the photo, video and file viewers keeps an encrypted copy inside the " +
-                            "app instead of saving to the folder above. Find them in ⋮ → Private files. In Drive, " +
+                            "app instead of saving to the folder above. Find them in the Private tab. In Drive, " +
                             "selected items have a button for each.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

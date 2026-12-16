@@ -17,6 +17,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -110,6 +111,8 @@ val LocalOpenPrivateFiles = androidx.compose.runtime.staticCompositionLocalOf<()
 fun AppOverflowMenu(graph: AppGraph, onOpenSettings: () -> Unit, onSignOut: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     val openPrivateFiles = LocalOpenPrivateFiles.current
+    // With private downloads on, private files have their own tab instead.
+    val privateTab by graph.settings.downloadToPrivate.collectAsStateWithLifecycle()
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Default.MoreVert, "More") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -119,10 +122,12 @@ fun AppOverflowMenu(graph: AppGraph, onOpenSettings: () -> Unit, onSignOut: () -
                     graph.updater.check()
                 })
             }
-            DropdownMenuItem(text = { Text("Private files") }, onClick = {
-                open = false
-                openPrivateFiles()
-            })
+            if (!privateTab) {
+                DropdownMenuItem(text = { Text("Private files") }, onClick = {
+                    open = false
+                    openPrivateFiles()
+                })
+            }
             DropdownMenuItem(text = { Text("Settings") }, onClick = {
                 open = false
                 onOpenSettings()

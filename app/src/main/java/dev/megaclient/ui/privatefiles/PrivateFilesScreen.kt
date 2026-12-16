@@ -17,6 +17,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import dev.megaclient.privatefiles.PrivateImage
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
@@ -70,16 +85,21 @@ private sealed interface Row {
     }
 }
 
+/** A folder's photos and videos in the gallery, newest first. */
+private data class GallerySection(val path: String, val files: List<PrivateEntry>)
+
 /**
  * The files saved in private storage, by folder ([path], "" at the top). They open in the app's
- * own viewers, decrypted as they're read, and work without a connection.
+ * own viewers, decrypted as they're read, and work without a connection. As a gallery (a choice
+ * in ⋮, kept), only photos and videos show, from this folder and every folder below it, in a grid
+ * split by folder. [onBack] is null where this is a tab's first screen.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun PrivateFilesScreen(
     graph: AppGraph,
     path: String,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     onOpenFolder: (String) -> Unit,
     onOpen: (PrivateEntry) -> Unit,
 ) {
@@ -87,23 +107,25 @@ fun PrivateFilesScreen(
     val entries by graph.privateFiles.entries.collectAsStateWithLifecycle()
     val available by graph.privateFiles.available.collectAsStateWithLifecycle()
     val export = rememberExporter(graph)
+    val gallery by graph.settings.privateGallery.collectAsStateWithLifecycle()
     val rows = remember(entries, path) { rowsIn(entries, path) }
+    val sections = remember(entries, path, gallery) { if (gallery) galleryIn(entries, path) else emptyList() }
     var selected by rememberSaveable(stateSaver = KeySetSaver) { mutableStateOf(emptySet<String>()) }
     val selecting = selected.isNotEmpty()
     BackHandler(enabled = selecting) { selected = emptySet() }
     var confirmDelete by remember { mutableStateOf<List<PrivateEntry>?>(null) }
 
     /** The files a selection covers, folders included with everything in them. */
-    fun selectedEntries(): List<PrivateEntry> = rows.filter { it.key in selected }.flatMap { row ->
-        when (row) {
-            is Row.File -> listOf(row.entry)
-            is Row.Folder -> entries.filter { it.path == row.path || it.path.startsWith(row.path + "/") }
-        }
+    fun selectedEntries(): List<PrivateEntry> {
+        val folders = rows.filterIsInstance<Row.Folder>().filter { it.key in selected }.map { it.path }
+        return entries.filter { e -> e.id in selected || folders.any { e.path == it || e.path.startsWith("$it/") } }
     }
 
-    fun toggle(row: Row) {
-        selected = if (row.key in selected) selected - row.key else selected + row.key
+    fun toggle(key: String) {
+        selected = if (key in selected) selected - key else selected + key
     }
+
+    fun toggle(row: Row) = toggle(row.key)
 
     confirmDelete?.let { doomed ->
         AlertDialog(
@@ -130,7 +152,10 @@ fun PrivateFilesScreen(
                         IconButton(onClick = { selected = emptySet() }) { Icon(Icons.Default.Close, "Cancel selection") }
                     },
                     actions = {
-                        IconButton(onClick = { selected = rows.mapTo(HashSet()) { it.key } }) {
+                        IconButton(onClick = {
+                            selected = if (gallery) sections.flatMap { s -> s.files.map { it.id } }.toSet()
+                            else rows.mapTo(HashSet()) { it.key }
+                        }) {
                             Icon(Icons.Default.SelectAll, "Select all")
                         }
                         IconButton(onClick = {
@@ -147,7 +172,26 @@ fun PrivateFilesScreen(
                 TopAppBar(
                     title = { Text(path.substringAfterLast('/').ifEmpty { "Private files" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     navigationIcon = {
-                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                        if (onBack != null) {
+                            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                        }
+                    },
+                    actions = {
+                        var menu by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More") }
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Gallery view") },
+                                    trailingIcon = { Checkbox(checked = gallery, onCheckedChange = null) },
+                                    onClick = {
+                                        menu = false
+                                        selected = emptySet()
+                                        graph.settings.setPrivateGallery(!gallery)
+                                    },
+                                )
+                            }
+                        }
                     },
                 )
             }
@@ -161,6 +205,16 @@ fun PrivateFilesScreen(
                         "button to keep encrypted copies that only this app can open, even offline.",
                 )
                 rows.isEmpty() -> Message("This folder is empty")
+                gallery && sections.isEmpty() -> Message("No photos or videos here")
+                gallery -> Gallery(
+                    graph = graph,
+                    path = path,
+                    sections = sections,
+                    selected = selected,
+                    onClick = { entry -> if (selecting) toggle(entry.id) else onOpen(entry) },
+                    onLongClick = { entry -> toggle(entry.id) },
+                    onOpenFolder = onOpenFolder,
+                )
                 else -> LazyColumn(Modifier.fillMaxSize()) {
                     items(rows, key = { it.key }) { row ->
                         val isSelected = row.key in selected
@@ -212,6 +266,105 @@ fun PrivateFilesScreen(
     }
 }
 
+/** Photos and videos in square tiles, a section per folder, the folder with the newest first. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Gallery(
+    graph: AppGraph,
+    path: String,
+    sections: List<GallerySection>,
+    selected: Set<String>,
+    onClick: (PrivateEntry) -> Unit,
+    onLongClick: (PrivateEntry) -> Unit,
+    onOpenFolder: (String) -> Unit,
+) {
+    val prefix = if (path.isEmpty()) "" else "$path/"
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(104.dp),
+        modifier = Modifier.fillMaxSize(),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        for (section in sections) {
+            item(key = "section:${section.path}", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
+                val label = when {
+                    section.path == path -> path.substringAfterLast('/').ifEmpty { "Private files" }
+                    else -> section.path.removePrefix(prefix).replace("/", " / ")
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .then(if (section.path != path) Modifier.combinedClickable { onOpenFolder(section.path) } else Modifier)
+                        .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        section.files.size.let { if (it == 1) "1 item" else "$it items" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            items(section.files, key = { it.id }, contentType = { "tile" }) { entry ->
+                val isSelected = entry.id in selected
+                Box(
+                    Modifier
+                        .aspectRatio(1f)
+                        .combinedClickable(onClick = { onClick(entry) }, onLongClick = { onLongClick(entry) }),
+                ) {
+                    GalleryThumbnail(graph, entry)
+                    if (FileKind.of(entry.name) == FileKind.VIDEO) {
+                        Icon(
+                            Icons.Default.PlayCircle,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.align(Alignment.Center).size(32.dp),
+                        )
+                    }
+                    if (isSelected) {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)))
+                        Icon(
+                            Icons.Default.CheckCircle,
+                            contentDescription = "Selected",
+                            tint = Color.White,
+                            modifier = Modifier.align(Alignment.TopStart).padding(6.dp).size(24.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A photo is drawn from its private copy, so it shows offline and needs nothing from MEGA. A
+ * video uses the thumbnail MEGA keeps for it (cached encrypted), or its icon without one.
+ */
+@Composable
+private fun GalleryThumbnail(graph: AppGraph, entry: PrivateEntry) {
+    val kind = FileKind.of(entry.name)
+    val model by produceState<Any?>(
+        if (kind == FileKind.IMAGE) PrivateImage(entry.id) else graph.thumbnails.cached(entry.handle),
+        entry.id,
+    ) {
+        if (value == null) value = runCatching { graph.thumbnails.get(entry.handle) }.getOrNull()
+    }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+        Icon(kindIcon(kind), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (model != null) {
+            AsyncImage(model = model, contentDescription = entry.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
+    }
+}
+
 @Composable
 private fun Message(text: String) {
     Column(
@@ -242,6 +395,18 @@ private fun rowsIn(entries: List<PrivateEntry>, path: String): List<Row> {
     return folders.entries.sortedBy { it.key.lowercase() }.map { Row.Folder(it.key, prefix + it.key, it.value) } +
         files.sortedBy { it.name.lowercase() }
 }
+
+/** Photos and videos in [path] and below, by folder: the folder with the newest first, newest first in each. */
+private fun galleryIn(entries: List<PrivateEntry>, path: String): List<GallerySection> {
+    val prefix = if (path.isEmpty()) "" else "$path/"
+    return entries
+        .filter { it.complete && (it.path == path || it.path.startsWith(prefix)) && FileKind.of(it.name) in GALLERY_KINDS }
+        .groupBy { it.path }
+        .map { (folder, files) -> GallerySection(folder, files.sortedByDescending { it.modified }) }
+        .sortedByDescending { it.files.first().modified }
+}
+
+private val GALLERY_KINDS = setOf(FileKind.IMAGE, FileKind.VIDEO)
 
 /** The private entries next to [entry] (same folder) of the same broad kind, by name: a viewer's playlist. */
 fun siblingsOf(entries: List<PrivateEntry>, entry: PrivateEntry, kinds: Set<FileKind>): List<PrivateEntry> =

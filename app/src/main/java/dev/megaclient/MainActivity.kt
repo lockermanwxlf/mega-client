@@ -28,6 +28,8 @@ import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.automirrored.outlined.StickyNote2
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Home
@@ -139,6 +141,9 @@ private fun AppTheme(content: @Composable () -> Unit) {
 /** The app's sections, each with its own back stack. */
 private enum class Tab(val route: String, val start: String, val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
     HOME("tab/home", "home", "Home", Icons.Outlined.Home, Icons.Filled.Home),
+
+    /** Shown only while downloads go to private storage. */
+    PRIVATE("tab/private", "private-home", "Private", Icons.Outlined.Lock, Icons.Filled.Lock),
     DRIVE("tab/drive", "drive", "Drive", Icons.Outlined.Cloud, Icons.Filled.Cloud),
     NOTES("tab/notes", "notes", "Notes", Icons.AutoMirrored.Outlined.StickyNote2, Icons.AutoMirrored.Filled.StickyNote2),
     TRANSFERS("tab/transfers", "transfers", "Transfers", Icons.Outlined.SwapVert, Icons.Filled.SwapVert),
@@ -198,6 +203,11 @@ private fun AppNavigation(graph: AppGraph) {
     // Hidden while typing, so the keyboard sits right under what's being typed into.
     val showNavigation = current != null && current.route !in Routes.fullScreen && !WindowInsets.isImeVisible
     val transfers by graph.transfers.snapshot.collectAsStateWithLifecycle()
+    val privateTab by graph.settings.downloadToPrivate.collectAsStateWithLifecycle()
+    // Turning private downloads off while on that tab goes back Home.
+    LaunchedEffect(privateTab) {
+        if (!privateTab && selectedTab == Tab.PRIVATE) nav.openTab(Tab.HOME, reselected = false)
+    }
 
     val adaptive = NavigationSuiteScaffoldDefaults.calculateFromAdaptiveInfo(currentWindowAdaptiveInfo())
     val layout = when {
@@ -205,7 +215,7 @@ private fun AppNavigation(graph: AppGraph) {
         adaptive == NavigationSuiteType.NavigationBar -> NavLayout.BAR
         else -> NavLayout.RAIL
     }
-    val destinations = Tab.entries.map { tab ->
+    val destinations = Tab.entries.filter { it != Tab.PRIVATE || privateTab }.map { tab ->
         val selected = tab == selectedTab
         NavDestination(
             label = tab.label,
@@ -285,6 +295,17 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
         navigation(route = Tab.HOME.route, startDestination = Tab.HOME.start) {
             composable(Tab.HOME.start) {
                 HomeScreen(graph, openFolder, openVideo, openImage, openFile, openSettings, onSignOut)
+            }
+        }
+        navigation(route = Tab.PRIVATE.route, startDestination = Tab.PRIVATE.start) {
+            composable(Tab.PRIVATE.start) {
+                dev.megaclient.ui.privatefiles.PrivateFilesScreen(
+                    graph,
+                    path = "",
+                    onBack = null,
+                    onOpenFolder = { nav.navigate(Routes.private(it)) },
+                    onOpen = openPrivate,
+                )
             }
         }
         navigation(route = Tab.DRIVE.route, startDestination = Tab.DRIVE.start) {

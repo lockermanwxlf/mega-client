@@ -163,11 +163,11 @@ private object Routes {
     fun file(handle: Long) = "file/$handle"
 
     /** Private storage: a folder of it, and its files in the app's viewers. */
-    const val PRIVATE = "private?path={path}"
+    const val PRIVATE = "private?path={path}&album={album}"
     const val PRIVATE_IMAGE = "private-image/{id}"
     const val PRIVATE_PLAYER = "private-player/{id}"
     const val PRIVATE_FILE = "private-file/{id}"
-    fun private(path: String) = "private?path=${android.net.Uri.encode(path)}"
+    fun private(path: String, album: Boolean = false) = "private?path=${android.net.Uri.encode(path)}&album=$album"
 
     fun folder(handle: Long) = "folder/$handle"
     fun player(handle: Long, parent: Long) = "player/$handle/$parent"
@@ -305,6 +305,7 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
                     onBack = null,
                     onOpenFolder = { nav.navigate(Routes.private(it)) },
                     onOpen = openPrivate,
+                    onOpenAlbum = { nav.navigate(Routes.private(it, album = true)) },
                 )
             }
         }
@@ -348,7 +349,10 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
         }
         composable(
             Routes.PRIVATE,
-            arguments = listOf(navArgument("path") { type = NavType.StringType; defaultValue = "" }),
+            arguments = listOf(
+                navArgument("path") { type = NavType.StringType; defaultValue = "" },
+                navArgument("album") { type = NavType.BoolType; defaultValue = false },
+            ),
         ) { entry ->
             dev.megaclient.ui.privatefiles.PrivateFilesScreen(
                 graph,
@@ -356,6 +360,8 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
                 onBack = { nav.popBackStack() },
                 onOpenFolder = { nav.navigate(Routes.private(it)) },
                 onOpen = openPrivate,
+                album = entry.arguments?.getBoolean("album") ?: false,
+                onOpenAlbum = { nav.navigate(Routes.private(it, album = true)) },
             )
         }
         composable(Routes.PRIVATE_IMAGE, arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->

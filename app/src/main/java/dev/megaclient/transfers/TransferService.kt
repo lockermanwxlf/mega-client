@@ -27,6 +27,9 @@ import kotlinx.coroutines.launch
  */
 class TransferService : LifecycleService() {
 
+    /** Whether a private download has shown in the notification since the service started. */
+    @Volatile private var showedPrivate = false
+
     override fun onCreate() {
         super.onCreate()
         ensureChannel(this)
@@ -41,7 +44,15 @@ class TransferService : LifecycleService() {
         lifecycleScope.launch {
             engine.snapshot.collectLatest { snapshot ->
                 if (snapshot.activeBatches == 0) {
+                    val finishedPrivate = showedPrivate
+                    if (finishedPrivate) manager.notify(NOTIFICATION_ID, finishedNotification())
                     delay(IDLE_STOP_DELAY_MS)
+                    // A private download's "Finished" stays after the service stops; it is
+                    // replaced by the next transfer's notification.
+                    ServiceCompat.stopForeground(
+                        this@TransferService,
+                        if (finishedPrivate) ServiceCompat.STOP_FOREGROUND_DETACH else ServiceCompat.STOP_FOREGROUND_REMOVE,
+                    )
                     stopSelf()
                 }
             }
@@ -63,23 +74,24 @@ class TransferService : LifecycleService() {
         val doneBytes = running.sumOf { it.doneBytes }
         val speed = running.sumOf { it.bytesPerSecond }
 
+        val progress = if (totalBytes > 0) (doneBytes * 1000 / totalBytes).toInt() else 0
+        // Private downloads show only that something is downloading and how fast: no names,
+        // counts or progress. The app has the rest.
+        val private = running.any { it.isPrivate }
+        if (private) showedPrivate = true
         val title = when {
             running.isEmpty() -> "Transfers"
+            private -> if (snapshot.paused) "Paused" else "Downloading..."
             snapshot.paused -> "Transfers paused"
             running.size == 1 -> running[0].title
             else -> "${running.size} transfers"
         }
-        val text = if (totalFiles > 0) {
-            "$doneFiles / $totalFiles files · ${Formatter.formatShortFileSize(this, speed)}/s"
-        } else {
-            running.firstOrNull()?.detail ?: "Preparing"
+        val text = when {
+            private -> "${Formatter.formatShortFileSize(this, speed)}/s"
+            totalFiles > 0 -> "$doneFiles / $totalFiles files · ${Formatter.formatShortFileSize(this, speed)}/s"
+            else -> running.firstOrNull()?.detail ?: "Preparing"
         }
-        val openApp = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
-        val progress = if (totalBytes > 0) (doneBytes * 1000 / totalBytes).toInt() else 0
+        val openApp = openAppIntent()
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle(title)
@@ -87,9 +99,25 @@ class TransferService : LifecycleService() {
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setContentIntent(openApp)
-            .setProgress(1000, progress, totalBytes == 0L)
+            .apply { if (!private) setProgress(1000, progress, totalBytes == 0L) }
             .build()
     }
+
+    /** Left in place of a private download's notification once everything has finished. */
+    private fun finishedNotification(): Notification =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("Finished")
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent())
+            .build()
+
+    private fun openAppIntent(): PendingIntent = PendingIntent.getActivity(
+        this, 0,
+        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE,
+    )
 
     companion object {
         private const val TAG = "TransferService"

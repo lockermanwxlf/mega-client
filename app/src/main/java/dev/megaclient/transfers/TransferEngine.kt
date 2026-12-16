@@ -62,6 +62,8 @@ data class BatchView(
     val doneBytes: Long,
     val bytesPerSecond: Long,
     val error: String?,
+    /** A download into private storage: its name stays out of the notification. */
+    val isPrivate: Boolean = false,
 )
 
 data class LiveTransferView(
@@ -1005,6 +1007,7 @@ class TransferEngine(
                 doneBytes = batch.completedBytes.get() + batchLive.sumOf { it.second.transferred },
                 bytesPerSecond = batchLive.sumOf { it.second.bytesPerSecond },
                 error = record.error,
+                isPrivate = record.kind == BatchKind.DOWNLOAD && record.target == PRIVATE_TARGET,
             )
         }
         val done = synchronized(finished) { finished.toList() }.asReversed().map { record ->

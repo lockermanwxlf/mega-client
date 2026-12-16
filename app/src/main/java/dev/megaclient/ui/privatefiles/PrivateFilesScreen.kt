@@ -1,7 +1,5 @@
 package dev.megaclient.ui.privatefiles
 
-import android.text.format.DateUtils
-import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -14,13 +12,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.filled.MoreVert
@@ -28,20 +24,15 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.runtime.produceState
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
-import coil.compose.AsyncImage
 import dev.megaclient.privatefiles.PrivateImage
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -51,7 +42,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,7 +60,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.megaclient.AppGraph
 import dev.megaclient.privatefiles.PrivateEntry
 import dev.megaclient.sdk.FileKind
-import dev.megaclient.ui.drive.kindIcon
+import dev.megaclient.ui.common.FileListIcon
+import dev.megaclient.ui.common.FileListRow
+import dev.megaclient.ui.common.MediaTile
+import dev.megaclient.ui.common.SelectionTopBar
+import dev.megaclient.ui.common.rememberThumbnail
+import dev.megaclient.ui.common.sizeAndDate
 
 /** A row in the private files list: a subfolder, or a file. */
 private sealed interface Row {
@@ -156,31 +151,25 @@ fun PrivateFilesScreen(
     Scaffold(
         topBar = {
             if (selecting) {
-                TopAppBar(
-                    title = { Text("${selected.size} selected") },
-                    navigationIcon = {
-                        IconButton(onClick = { selected = emptySet() }) { Icon(Icons.Default.Close, "Cancel selection") }
-                    },
-                    actions = {
-                        IconButton(onClick = {
-                            selected = when {
-                                gallery && album -> albumFiles.mapTo(HashSet()) { it.id }
-                                gallery -> albums.mapTo(HashSet()) { it.key }
-                                else -> rows.mapTo(HashSet()) { it.key }
-                            }
-                        }) {
-                            Icon(Icons.Default.SelectAll, "Select all")
-                        }
-                        IconButton(onClick = {
-                            export(selectedEntries())
-                            selected = emptySet()
-                        }) { Icon(Icons.Default.Download, "Save to phone folder") }
-                        IconButton(onClick = { confirmDelete = selectedEntries().takeIf { it.isNotEmpty() } }) {
-                            Icon(Icons.Default.Delete, "Delete")
+                SelectionTopBar(
+                    count = selected.size,
+                    onCancel = { selected = emptySet() },
+                    onSelectAll = {
+                        selected = when {
+                            gallery && album -> albumFiles.mapTo(HashSet()) { it.id }
+                            gallery -> albums.mapTo(HashSet()) { it.key }
+                            else -> rows.mapTo(HashSet()) { it.key }
                         }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-                )
+                ) {
+                    IconButton(onClick = {
+                        export(selectedEntries())
+                        selected = emptySet()
+                    }) { Icon(Icons.Default.Download, "Save to phone folder") }
+                    IconButton(onClick = { confirmDelete = selectedEntries().takeIf { it.isNotEmpty() } }) {
+                        Icon(Icons.Default.Delete, "Delete")
+                    }
+                }
             } else {
                 TopAppBar(
                     title = { Text(path.substringAfterLast('/').ifEmpty { "Private files" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -237,47 +226,25 @@ fun PrivateFilesScreen(
                 else -> LazyColumn(Modifier.fillMaxSize()) {
                     items(rows, key = { it.key }) { row ->
                         val isSelected = row.key in selected
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .background(if (isSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                                .combinedClickable(
-                                    onClick = {
-                                        when {
-                                            selecting -> toggle(row)
-                                            row is Row.Folder -> onOpenFolder(row.path)
-                                            row is Row.File && row.entry.complete -> onOpen(row.entry)
-                                        }
-                                    },
-                                    onLongClick = { toggle(row) },
-                                )
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val kind = if (row is Row.Folder) FileKind.FOLDER else FileKind.of(row.name)
-                            Icon(
-                                if (isSelected) Icons.Default.CheckCircle else kindIcon(kind),
-                                contentDescription = null,
-                                modifier = Modifier.size(40.dp),
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                            Spacer(Modifier.width(16.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(row.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-                                val subtitle = when (row) {
-                                    is Row.Folder -> if (row.count == 1) "1 file" else "${row.count} files"
-                                    is Row.File -> buildString {
-                                        append(Formatter.formatShortFileSize(context, row.entry.size))
-                                        if (!row.entry.complete) append(" · Not finished downloading")
-                                        else if (row.entry.modified > 0) {
-                                            append(" · ")
-                                            append(DateUtils.getRelativeTimeSpanString(row.entry.modified * 1000))
-                                        }
-                                    }
+                        FileListRow(
+                            name = row.name,
+                            subtitle = when (row) {
+                                is Row.Folder -> if (row.count == 1) "1 file" else "${row.count} files"
+                                is Row.File ->
+                                    if (!row.entry.complete) sizeAndDate(context, row.entry.size, 0) + " · Not finished downloading"
+                                    else sizeAndDate(context, row.entry.size, row.entry.modified)
+                            },
+                            selected = isSelected,
+                            onClick = {
+                                when {
+                                    selecting -> toggle(row)
+                                    row is Row.Folder -> onOpenFolder(row.path)
+                                    row is Row.File && row.entry.complete -> onOpen(row.entry)
                                 }
-                                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
+                            },
+                            onLongClick = { toggle(row) },
+                            icon = { FileListIcon(row.name, row is Row.Folder, image = null, selected = isSelected) },
+                        )
                     }
                 }
             }
@@ -388,19 +355,9 @@ private fun PhotoGrid(
  */
 @Composable
 private fun GalleryThumbnail(graph: AppGraph, entry: PrivateEntry) {
-    val kind = FileKind.of(entry.name)
-    val model by produceState<Any?>(
-        if (kind == FileKind.IMAGE) PrivateImage(entry.id) else graph.thumbnails.cached(entry.handle),
-        entry.id,
-    ) {
-        if (value == null) value = runCatching { graph.thumbnails.get(entry.handle) }.getOrNull()
-    }
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-        Icon(kindIcon(kind), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (model != null) {
-            AsyncImage(model = model, contentDescription = entry.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        }
-    }
+    val photo = FileKind.of(entry.name) == FileKind.IMAGE
+    val thumbnail = if (photo) null else rememberThumbnail(entry.handle, hasThumbnail = true, graph.thumbnails)
+    MediaTile(entry.name, if (photo) PrivateImage(entry.id) else thumbnail)
 }
 
 @Composable

@@ -183,6 +183,9 @@ private object Routes {
     const val PRIVATE_PLAYER = "private-player/{id}"
     const val PRIVATE_FILE = "private-file/{id}"
     fun private(path: String, album: Boolean = false) = "private?path=${android.net.Uri.encode(path)}&album=$album"
+    fun privateImage(id: String) = "private-image/$id"
+    fun privatePlayer(id: String) = "private-player/$id"
+    fun privateFile(id: String) = "private-file/$id"
 
     fun folder(handle: Long) = "folder/$handle"
     fun player(handle: Long, parent: Long) = "player/$handle/$parent"
@@ -249,9 +252,17 @@ private fun AppNavigation(graph: AppGraph) {
 @Composable
 private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, onSignOut: () -> Unit) {
     val openFolder: (Long) -> Unit = { nav.navigate(Routes.folder(it)) }
-    val openVideo: (Long, Long) -> Unit = { h, parent -> nav.navigate(Routes.player(h, parent)) }
-    val openImage: (Long) -> Unit = { nav.navigate(Routes.image(it)) }
-    val openFile: (Long) -> Unit = { nav.navigate(Routes.file(it)) }
+    // How anything in the drive opens, wherever it's tapped.
+    val openNode = dev.megaclient.ui.common.NodeOpener { handle, kind, parent ->
+        nav.navigate(
+            when (kind) {
+                dev.megaclient.sdk.FileKind.FOLDER -> Routes.folder(handle)
+                dev.megaclient.sdk.FileKind.VIDEO, dev.megaclient.sdk.FileKind.AUDIO -> Routes.player(handle, parent)
+                dev.megaclient.sdk.FileKind.IMAGE -> Routes.image(handle)
+                else -> Routes.file(handle)
+            },
+        )
+    }
     val openSettings = { nav.navigate(Routes.SETTINGS) }
 
     // From a photo or video: close it, switch to the Drive tab, and open the folder there.
@@ -274,9 +285,6 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
             viewModel = vm,
             onBack = onBack,
             onOpenFolder = openFolder,
-            onOpenVideo = openVideo,
-            onOpenImage = openImage,
-            onOpenFile = openFile,
             onOpenSettings = openSettings,
             onSignOut = onSignOut,
         )
@@ -284,9 +292,9 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
 
     val openPrivate: (dev.megaclient.privatefiles.PrivateEntry) -> Unit = { entry ->
         val route = when (dev.megaclient.sdk.FileKind.of(entry.name)) {
-            dev.megaclient.sdk.FileKind.IMAGE -> "private-image/${entry.id}"
-            dev.megaclient.sdk.FileKind.VIDEO, dev.megaclient.sdk.FileKind.AUDIO -> "private-player/${entry.id}"
-            else -> "private-file/${entry.id}"
+            dev.megaclient.sdk.FileKind.IMAGE -> Routes.privateImage(entry.id)
+            dev.megaclient.sdk.FileKind.VIDEO, dev.megaclient.sdk.FileKind.AUDIO -> Routes.privatePlayer(entry.id)
+            else -> Routes.privateFile(entry.id)
         }
         nav.navigate(route)
     }
@@ -295,6 +303,7 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
     // playing video on top for its duration: the video surface doesn't fade with the screen.)
     androidx.compose.runtime.CompositionLocalProvider(
         dev.megaclient.ui.common.LocalOpenPrivateFiles provides { nav.navigate(Routes.private("")) },
+        dev.megaclient.ui.common.LocalOpenNode provides openNode,
     ) {
     NavHost(
         navController = nav,
@@ -309,7 +318,7 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
         }
         navigation(route = Tab.HOME.route, startDestination = Tab.HOME.start) {
             composable(Tab.HOME.start) {
-                HomeScreen(graph, openFolder, openVideo, openImage, openFile, openSettings, onSignOut)
+                HomeScreen(graph, openFolder, openSettings, onSignOut)
             }
         }
         navigation(route = Tab.PRIVATE.route, startDestination = Tab.PRIVATE.start) {
@@ -329,7 +338,7 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
         }
         navigation(route = Tab.NOTES.route, startDestination = Tab.NOTES.start) {
             composable(Tab.NOTES.start) {
-                NotesScreen(graph, openFolder, openVideo, openImage, openFile, openSettings, onSignOut)
+                NotesScreen(graph, openFolder, openSettings, onSignOut)
             }
         }
         navigation(route = Tab.TRANSFERS.route, startDestination = Tab.TRANSFERS.start) {

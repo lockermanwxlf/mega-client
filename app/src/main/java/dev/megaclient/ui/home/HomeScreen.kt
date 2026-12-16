@@ -12,7 +12,6 @@ import androidx.compose.runtime.remember
 import dev.megaclient.settings.RecentsTab
 import dev.megaclient.ui.common.FolderPickerDialog
 import android.text.format.DateFormat
-import android.text.format.DateUtils
 import android.text.format.Formatter
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -27,7 +26,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
@@ -51,19 +49,16 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import dev.megaclient.AppGraph
 import dev.megaclient.recents.RecentBucket
 import dev.megaclient.sdk.FileKind
@@ -72,13 +67,16 @@ import dev.megaclient.sdk.PreviewQueue
 import dev.megaclient.sdk.NodeRow
 import dev.megaclient.session.SessionState
 import dev.megaclient.ui.common.AppOverflowMenu
+import dev.megaclient.ui.common.FileListRow
+import dev.megaclient.ui.common.LocalOpenNode
+import dev.megaclient.ui.common.MediaTile
+import dev.megaclient.ui.common.NodeIcon
+import dev.megaclient.ui.common.dayLabel
+import dev.megaclient.ui.common.rememberThumbnail
 import dev.megaclient.ui.common.rememberDownloader
 import dev.megaclient.ui.drive.CenteredProgress
 import dev.megaclient.ui.drive.CenteredText
-import dev.megaclient.ui.drive.NodeIcon
 import dev.megaclient.ui.drive.SessionBanner
-import dev.megaclient.ui.drive.kindIcon
-import java.util.Calendar
 
 /** Home: recently added and updated files across the whole drive, newest first. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -86,9 +84,6 @@ import java.util.Calendar
 fun HomeScreen(
     graph: AppGraph,
     onOpenFolder: (Long) -> Unit,
-    onOpenVideo: (handle: Long, parent: Long) -> Unit,
-    onOpenImage: (Long) -> Unit,
-    onOpenFile: (Long) -> Unit,
     onOpenSettings: () -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -104,13 +99,8 @@ fun HomeScreen(
     var expanded by rememberSaveable { mutableStateOf(setOf<String>()) }
     val download = rememberDownloader(graph)
 
-    fun open(bucket: RecentBucket, file: NodeRow) {
-        when (file.kind) {
-            FileKind.VIDEO, FileKind.AUDIO -> onOpenVideo(file.handle, bucket.parent)
-            FileKind.IMAGE -> onOpenImage(file.handle)
-            else -> onOpenFile(file.handle)
-        }
-    }
+    val openNode = LocalOpenNode.current
+    fun open(bucket: RecentBucket, file: NodeRow) = openNode.open(file.handle, file.kind, bucket.parent)
 
     val buckets = if (mediaOnly) state.buckets.filter { it.isMedia } else state.buckets
 
@@ -196,7 +186,7 @@ private fun RecentsList(
 ) {
     val context = LocalContext.current
     // Day headers between buckets from different days.
-    val days = buckets.map { dayLabel(it.timestamp, context) }
+    val days = buckets.map { dayLabel(context, it.timestamp) }
     val listState = rememberLazyListState()
     PrefetchPreviews(previews, listState, buckets)
     LazyColumn(Modifier.fillMaxSize(), state = listState) {
@@ -365,53 +355,20 @@ private fun MediaGrid(
 }
 
 @Composable
-private fun Thumbnail(file: NodeRow, thumbnails: NodeAttributeLoader) {
-    val image by produceState(thumbnails.cached(file.handle), file.handle) {
-        if (value == null && file.hasThumbnail) value = thumbnails.get(file.handle)
-    }
-    if (image != null) {
-        AsyncImage(model = image, contentDescription = file.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-    } else {
-        Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxSize()) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(kindIcon(file.kind), file.name, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
+private fun Thumbnail(file: NodeRow, thumbnails: NodeAttributeLoader) =
+    MediaTile(file.name, rememberThumbnail(file.handle, file.hasThumbnail, thumbnails))
 
 @Composable
 private fun FileRow(file: NodeRow, thumbnails: NodeAttributeLoader, onClick: () -> Unit) {
     val context = LocalContext.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        NodeIcon(file, thumbnails)
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f)) {
-            Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                Formatter.formatShortFileSize(context, file.size),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-private fun dayLabel(seconds: Long, context: android.content.Context): String {
-    val millis = seconds * 1000
-    if (DateUtils.isToday(millis)) return "Today"
-    if (DateUtils.isToday(millis + DateUtils.DAY_IN_MILLIS)) return "Yesterday"
-    val sameYear = Calendar.getInstance().apply { timeInMillis = millis }.get(Calendar.YEAR) ==
-        Calendar.getInstance().get(Calendar.YEAR)
-    val flags = DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or
-        (if (sameYear) DateUtils.FORMAT_NO_YEAR else DateUtils.FORMAT_SHOW_YEAR)
-    return DateUtils.formatDateTime(context, millis, flags)
+    FileListRow(
+        name = file.name,
+        subtitle = Formatter.formatShortFileSize(context, file.size),
+        selected = false,
+        onClick = onClick,
+        onLongClick = null,
+        icon = { NodeIcon(file, thumbnails) },
+    )
 }
 
 private const val GRID_COLUMNS = 4

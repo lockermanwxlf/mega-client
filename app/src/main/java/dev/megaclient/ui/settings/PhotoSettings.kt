@@ -3,28 +3,17 @@ package dev.megaclient.ui.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.megaclient.AppGraph
@@ -97,51 +86,10 @@ private fun NetworkPolicy(graph: AppGraph, network: Network) {
     )
 
     if (editingSpeed) {
-        AlertDialog(
-            onDismissRequest = { editingSpeed = false },
-            title = { Text("Preview speed limit") },
-            text = {
-                Column(Modifier.selectableGroup()) {
-                    speedLimits.forEach { option ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .selectable(
-                                    selected = option == policy.previewSpeedLimit,
-                                    onClick = {
-                                        editingSpeed = false
-                                        set(policy.copy(previewSpeedLimit = option))
-                                    },
-                                    role = Role.RadioButton,
-                                )
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(selected = option == policy.previewSpeedLimit, onClick = null)
-                            Spacer(Modifier.size(16.dp))
-                            Text(speedLabel(option))
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { editingSpeed = false }) { Text("Cancel") } },
-        )
+        ChoiceDialog("Preview speed limit", speedLimits, policy.previewSpeedLimit, ::speedLabel, onDismiss = { editingSpeed = false }) {
+            editingSpeed = false
+            set(policy.copy(previewSpeedLimit = it))
+        }
     }
 }
 
-@Composable
-private fun SwitchRow(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .toggleable(value = checked, onValueChange = onChange, role = Role.Switch)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Switch(checked = checked, onCheckedChange = null)
-    }
-}

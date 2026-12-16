@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.text.format.DateFormat
-import android.text.format.DateUtils
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -79,7 +78,10 @@ import dev.megaclient.session.SessionState
 import dev.megaclient.ui.common.AppOverflowMenu
 import dev.megaclient.ui.common.rememberDownloader
 import dev.megaclient.ui.drive.CenteredProgress
-import dev.megaclient.ui.drive.NodeIcon
+import dev.megaclient.ui.common.LocalOpenNode
+import dev.megaclient.ui.common.NodeIcon
+import dev.megaclient.ui.common.dayLabel
+import dev.megaclient.ui.common.rememberThumbnail
 import dev.megaclient.ui.drive.SessionBanner
 import dev.megaclient.util.Storage
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -91,9 +93,6 @@ import kotlinx.coroutines.launch
 fun NotesScreen(
     graph: AppGraph,
     onOpenFolder: (Long) -> Unit,
-    onOpenVideo: (handle: Long, parent: Long) -> Unit,
-    onOpenImage: (Long) -> Unit,
-    onOpenFile: (Long) -> Unit,
     onOpenSettings: () -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -113,13 +112,9 @@ fun NotesScreen(
         notes.sendFiles(uris) { uri -> displayName(context, uri) }
     }
 
+    val openNode = LocalOpenNode.current
     fun open(note: Note) {
-        val folder = state.folder ?: return
-        when (note.kind) {
-            FileKind.VIDEO, FileKind.AUDIO -> onOpenVideo(note.handle, folder)
-            FileKind.IMAGE -> onOpenImage(note.handle)
-            else -> onOpenFile(note.handle)
-        }
+        openNode.open(note.handle, note.kind, state.folder ?: return)
     }
 
     Scaffold(
@@ -246,9 +241,9 @@ private fun Messages(
         buildList {
             messages.forEachIndexed { i, (item, time) ->
                 add(item)
-                val day = dayLabel(time, context)
+                val day = dayLabel(context, time)
                 val next = messages.getOrNull(i + 1)?.second
-                if (next == null || dayLabel(next, context) != day) add(Item.Day(day, item.key))
+                if (next == null || dayLabel(context, next) != day) add(Item.Day(day, item.key))
             }
         }
     }
@@ -375,9 +370,7 @@ private fun SentBubble(
     }
     val media = note.kind == FileKind.IMAGE || note.kind == FileKind.VIDEO
     if (media && note.hasThumbnail) {
-        val thumb by produceState(graph.thumbnails.cached(note.handle), note.handle) {
-            if (value == null) value = graph.thumbnails.get(note.handle)
-        }
+        val thumb = rememberThumbnail(note.handle, note.hasThumbnail, graph.thumbnails)
         Bubble(menu = menu, onClick = { onOpen(note) }) {
             Box(Modifier.size(220.dp)) {
                 AsyncImage(
@@ -506,16 +499,6 @@ private fun Composer(
             }
         }
     }
-}
-
-private fun dayLabel(seconds: Long, context: android.content.Context): String {
-    val millis = seconds * 1000
-    if (DateUtils.isToday(millis)) return "Today"
-    if (DateUtils.isToday(millis + DateUtils.DAY_IN_MILLIS)) return "Yesterday"
-    return DateUtils.formatDateTime(
-        context, millis,
-        DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_ABBREV_MONTH,
-    )
 }
 
 private fun displayName(context: android.content.Context, uri: Uri): String =

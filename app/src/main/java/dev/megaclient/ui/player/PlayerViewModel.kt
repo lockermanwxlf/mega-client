@@ -42,9 +42,9 @@ class PlayerViewModel(
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
-    /** The item playing now: its handle and name. Changes as the queue moves on. */
-    private val _current = MutableStateFlow(handle to "")
-    val current: StateFlow<Pair<Long, String>> = _current.asStateFlow()
+    /** The item playing now. Changes as the queue moves on. */
+    private val _current = MutableStateFlow(Playing(handle, "", privateId))
+    val current: StateFlow<Playing> = _current.asStateFlow()
 
     private val queueToken = MegaCancelToken.createInstance()
 
@@ -68,7 +68,11 @@ class PlayerViewModel(
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     _error.value = null
                     val id = mediaItem?.mediaId?.toLongOrNull() ?: return
-                    _current.value = id to (mediaItem.mediaMetadata.title?.toString() ?: "")
+                    _current.value = Playing(
+                        id,
+                        mediaItem.mediaMetadata.title?.toString() ?: "",
+                        mediaItem.localConfiguration?.tag as? String,
+                    )
                 }
             })
         }
@@ -77,7 +81,7 @@ class PlayerViewModel(
         if (privateId != null) playPrivate(privateId) else viewModelScope.launch {
             graph.session.awaitReady()
             val name = graph.sdk.read { getNodeByHandle(handle)?.name } ?: ""
-            _current.value = handle to name
+            _current.value = Playing(handle, name)
             player.setMediaItem(item(handle, name))
             player.prepare()
             player.play()
@@ -96,10 +100,11 @@ class PlayerViewModel(
             MediaItem.Builder()
                 .setUri(dev.megaclient.privatefiles.PrivateDataSource.uriFor(it.id))
                 .setMediaId(it.handle.toString())
+                .setTag(it.id)
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(it.name).build())
                 .build()
         }
-        _current.value = entry.handle to entry.name
+        _current.value = Playing(entry.handle, entry.name, entry.id)
         player.setMediaItems(items, queue.indexOfFirst { it.id == id }.coerceAtLeast(0), 0)
         player.prepare()
         player.play()
@@ -152,3 +157,6 @@ class PlayerViewModel(
         const val MAX_QUEUE = 500L
     }
 }
+
+/** What the player is playing: a node, and its private copy's id when played from private storage. */
+data class Playing(val handle: Long, val name: String, val privateId: String? = null)

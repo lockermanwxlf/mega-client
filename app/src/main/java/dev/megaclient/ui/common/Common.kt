@@ -20,7 +20,6 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import dev.megaclient.AppGraph
@@ -67,20 +66,9 @@ fun rememberBatchDownloader(graph: AppGraph): (handles: List<Long>, title: Strin
         Toast.makeText(context, "Downloading to ${Storage.folderLabel(folder)}", Toast.LENGTH_SHORT).show()
     }
 
-    // The download waiting for a folder to be picked; saved across configuration changes.
-    var pendingHandles by rememberSaveable { mutableStateOf<LongArray?>(null) }
-    var pendingTitle by rememberSaveable { mutableStateOf("") }
-    var pendingSince by rememberSaveable { mutableStateOf<Long?>(null) }
+    val withFolder = rememberDownloadFolder(graph)
 
-    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-        val handles = pendingHandles
-        pendingHandles = null
-        if (uri == null || handles == null) return@rememberLauncherForActivityResult
-        Storage.setDownloadFolder(context, graph.settings, uri)
-        start(handles.toList(), pendingTitle, pendingSince, uri.toString())
-    }
-
-    return remember(graph) {
+    return remember(graph, withFolder) {
         download@{ handles, title, modifiedSince ->
             if (graph.settings.downloadToPrivate.value) {
                 if (graph.privateFiles.available.value) {
@@ -91,19 +79,69 @@ fun rememberBatchDownloader(graph: AppGraph): (handles: List<Long>, title: Strin
                 }
                 return@download
             }
+            withFolder { folder -> start(handles, title, modifiedSince, folder) }
+        }
+    }
+}
+
+/**
+ * Returns a function that runs an action with the phone's download folder. When there's no
+ * folder yet, or access to it was lost, the user picks one first (it becomes the download
+ * folder) and the action runs then. Everything that saves to the phone goes through here.
+ */
+@Composable
+fun rememberDownloadFolder(graph: AppGraph): (action: (folder: String) -> Unit) -> Unit {
+    val context = LocalContext.current
+    // The action waiting for a folder to be picked. Rotation doesn't recreate the activity.
+    var pending by remember { mutableStateOf<((String) -> Unit)?>(null) }
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        val action = pending
+        pending = null
+        if (uri == null || action == null) return@rememberLauncherForActivityResult
+        Storage.setDownloadFolder(context, graph.settings, uri)
+        action(uri.toString())
+    }
+    return remember(graph, pickFolder) {
+        { action ->
             val folder = Storage.usableDownloadFolder(context, graph.settings)
             if (folder != null) {
-                start(handles, title, modifiedSince, folder)
+                action(folder)
             } else {
-                pendingHandles = handles.toLongArray()
-                pendingTitle = title
-                pendingSince = modifiedSince
+                pending = action
                 Toast.makeText(context, "Choose a folder for downloads", Toast.LENGTH_SHORT).show()
                 pickFolder.launch(null)
             }
         }
     }
 }
+
+/**
+ * The save button of the photo, video and file viewers. A file opened from private storage is
+ * saved to the phone's download folder (that's what saving it means there); anything else is
+ * downloaded like any other download.
+ */
+@Composable
+fun rememberViewerSave(graph: AppGraph): (handle: Long, name: String, privateId: String?) -> Unit {
+    val download = rememberDownloader(graph)
+    val export = dev.megaclient.ui.privatefiles.rememberExporter(graph)
+    return remember(download, export) {
+        { handle, name, privateId ->
+            val entry = privateId?.let(graph.privateFiles::byId)
+            if (entry != null) export(listOf(entry)) else download(handle, name)
+        }
+    }
+}
+
+/** The viewers' save button's label, matching [rememberViewerSave]. */
+fun viewerSaveLabel(privateId: String?) = if (privateId != null) "Save to phone folder" else "Download"
+
+/** Opens a node from the drive in its viewer (a folder in the drive); provided by the navigation host. */
+fun interface NodeOpener {
+    /** [parent] is the folder it's in, which a video or song plays through. */
+    fun open(handle: Long, kind: dev.megaclient.sdk.FileKind, parent: Long)
+}
+
+val LocalOpenNode = androidx.compose.runtime.staticCompositionLocalOf<NodeOpener> { NodeOpener { _, _, _ -> } }
 
 /** Opens the private files screen; provided by the navigation host. */
 val LocalOpenPrivateFiles = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { {} }

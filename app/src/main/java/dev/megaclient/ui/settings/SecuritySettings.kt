@@ -2,17 +2,9 @@ package dev.megaclient.ui.settings
 
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -20,10 +12,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -102,25 +92,14 @@ fun SecuritySettings(graph: AppGraph) {
     }
 
     SectionTitle("Security")
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .toggleable(value = enabled, enabled = !busy, onValueChange = ::setEnabled, role = Role.Switch)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text("App lock", style = MaterialTheme.typography.bodyLarge)
-            Text(
-                "Ask for your fingerprint, face or screen lock PIN to open the app. Your sign-in stays " +
-                    "encrypted until you unlock, and the app is hidden in recent apps.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.size(16.dp))
-        Switch(checked = enabled, onCheckedChange = null, enabled = !busy)
-    }
+    SwitchRow(
+        title = "App lock",
+        detail = "Ask for your fingerprint, face or screen lock PIN to open the app. Your sign-in stays " +
+            "encrypted until you unlock, and the app is hidden in recent apps.",
+        checked = enabled,
+        enabled = !busy,
+        onChange = ::setEnabled,
+    )
     if (enabled) {
         Text(
             "Lock again when you leave the app",
@@ -130,17 +109,7 @@ fun SecuritySettings(graph: AppGraph) {
         )
         Column(Modifier.selectableGroup()) {
             LOCK_AFTER.forEach { (ms, label) ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .selectable(selected = ms == lockAfter, onClick = { graph.settings.setLockAfter(ms) }, role = Role.RadioButton)
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = ms == lockAfter, onClick = null)
-                    Spacer(Modifier.size(16.dp))
-                    Text(label, style = MaterialTheme.typography.bodyLarge)
-                }
+                RadioRow(label, selected = ms == lockAfter, onClick = { graph.settings.setLockAfter(ms) })
             }
         }
     }

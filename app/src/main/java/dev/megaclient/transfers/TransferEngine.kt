@@ -17,6 +17,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -500,63 +501,103 @@ class TransferEngine(
     private suspend fun prepareDownload(batch: ActiveBatch) = withContext(Dispatchers.IO) {
         val record = batch.record
         if (record.target == PRIVATE_TARGET) {
-            preparePrivateDownload(batch)
-            return@withContext
+            if (!privateFiles.available.value) throw IOException("Private storage isn't ready yet. Try again once you're signed in.")
+            planDownload(batch, PrivateDestination())
+        } else {
+            planDownload(batch, FolderDestination(record))
         }
-        // The target is the folder the user picked (a content:// tree URI), or a plain path.
-        if (FileWrapper.isPath(record.target)) File(record.target).mkdirs()
-        val rootDir = FileWrapper.getFromUri(record.target)?.takeIf { it.isFolder() }
-            ?: throw IOException("The download folder can't be opened. Pick it again in Settings.")
-        val plan = PlanWriter(store.planFile(record.id), store)
-        val skipExisting = record.existingFiles == ExistingFileAction.SKIP
-        var skippedFiles = 0L
-        var skippedBytes = 0L
+    }
+
+    /** Where a download's files go, for [planDownload]'s walk of the source tree. */
+    private interface DownloadDestination<D> {
+        val root: D
+        /** The folder for the source folder [name] inside [parent]. */
+        fun subfolder(parent: D, name: String?): D
+        /** Whether [node] is already saved in [dir], so it is skipped. */
+        fun has(dir: Lazy<D>, node: MegaNode): Boolean
+        /** A plan entry's destination for a file in [dir]. */
+        fun target(dir: D): String
+    }
+
+    /** A folder on the phone: the folder the user picked (a content:// tree URI), or a plain path. */
+    private inner class FolderDestination(record: BatchRecord) : DownloadDestination<FileWrapper> {
+        override val root: FileWrapper = run {
+            if (FileWrapper.isPath(record.target)) File(record.target).mkdirs()
+            FileWrapper.getFromUri(record.target)?.takeIf { it.isFolder() }
+                ?: throw IOException("The download folder can't be opened. Pick it again in Settings.")
+        }
+        private val skipExisting = record.existingFiles == ExistingFileAction.SKIP
         // Files already in each local folder (name to size), listed once per folder when needed.
-        val localFiles = HashMap<String, Map<String, Long>>()
+        private val localFiles = HashMap<String, Map<String, Long>>()
 
-        val since = record.modifiedSince
-        fun addFile(node: MegaNode, dir: Lazy<FileWrapper>) {
-            if (since != null && node.modificationTime < since) return
-            // Same name and size counts as already downloaded. Checking here, rather than with
-            // the SDK's fingerprint check, also catches copies whose modification time differs
-            // (downloaded by another app, or copied from elsewhere).
-            if (skipExisting) {
-                val existing = localFiles.getOrPut(dir.value.getUri()) {
-                    dir.value.getChildrenWithMetadata().orEmpty().filter { !it.isFolder }.associate { it.name to it.size }
-                }
-                val name = node.name ?: ""
-                if (existing[name] == node.size || existing[safeName(name)] == node.size) {
-                    skippedFiles++
-                    skippedBytes += node.size
-                    return
-                }
-            }
-            plan.add(PlanEntry(node.handle.toString(), dir.value.getUri(), node.size))
-        }
-
-        fun subfolder(parent: FileWrapper, name: String?): FileWrapper =
+        override fun subfolder(parent: FileWrapper, name: String?): FileWrapper =
             parent.createChildFile(safeName(name), isFolder = true)?.takeIf { it.isFolder() }
                 ?: throw IOException("Can't create the folder \"${safeName(name)}\" in ${parent.getName()}")
 
+        // Same name and size counts as already downloaded. Checking here, rather than with the
+        // SDK's fingerprint check, also catches copies whose modification time differs
+        // (downloaded by another app, or copied from elsewhere).
+        override fun has(dir: Lazy<FileWrapper>, node: MegaNode): Boolean {
+            if (!skipExisting) return false
+            val existing = localFiles.getOrPut(dir.value.getUri()) {
+                dir.value.getChildrenWithMetadata().orEmpty().filter { !it.isFolder }.associate { it.name to it.size }
+            }
+            val name = node.name ?: ""
+            return existing[name] == node.size || existing[safeName(name)] == node.size
+        }
+
+        override fun target(dir: FileWrapper): String = dir.getUri()
+    }
+
+    /** Private storage: folders are paths inside it, and entries name them as "private:a/b". */
+    private inner class PrivateDestination : DownloadDestination<String> {
+        override val root = ""
+        override fun subfolder(parent: String, name: String?) =
+            if (parent.isEmpty()) safeName(name) else "$parent/${safeName(name)}"
+        override fun has(dir: Lazy<String>, node: MegaNode) = privateFiles.find(node.handle, node.size) != null
+        override fun target(dir: String) = PRIVATE_TARGET + dir
+    }
+
+    /**
+     * Walks a download's sources into its plan file, one line per file to fetch, skipping files
+     * the destination already has and, with a date filter, files older than it.
+     */
+    private suspend fun <D> planDownload(batch: ActiveBatch, dest: DownloadDestination<D>) {
+        val record = batch.record
+        val plan = PlanWriter(store.planFile(record.id), store)
+        val since = record.modifiedSince
+        var skippedFiles = 0L
+        var skippedBytes = 0L
+
+        fun addFile(node: MegaNode, dir: Lazy<D>) {
+            if (since != null && node.modificationTime < since) return
+            if (dest.has(dir, node)) {
+                skippedFiles++
+                skippedBytes += node.size
+                return
+            }
+            plan.add(PlanEntry(node.handle.toString(), dest.target(dir.value), node.size))
+        }
+
         try {
-            // Local folders are created as the scan reaches them.
-            // With a date filter, a folder is only created once something in it is downloaded,
-            // so folders with nothing recent don't leave empty copies behind.
-            val folders = ArrayDeque<Pair<Long, () -> FileWrapper>>()
-            val root = lazyOf(rootDir)
+            // Folders are made as the walk reaches them. With a date filter, a folder is only
+            // made once something in it is downloaded, so folders with nothing recent don't
+            // leave empty copies behind.
+            val folders = ArrayDeque<Pair<Long, () -> D>>()
+            val root = lazyOf(dest.root)
             for (source in record.sources) {
                 val node = sdk.read { getNodeByHandle(source.toLong()) } ?: continue
                 if (node.isFolder) {
-                    folders += node.handle to { subfolder(rootDir, node.name) }
+                    folders += node.handle to { dest.subfolder(dest.root, node.name) }
                 } else {
                     addFile(node, root)
                 }
             }
             while (folders.isNotEmpty()) {
-                ensureActive()
-                if (batch.cancelled) return@withContext
+                currentCoroutineContext().ensureActive()
+                if (batch.cancelled) return
                 val (handle, makeDir) = folders.removeFirst()
-                val localDir = if (since != null) lazy(makeDir) else lazyOf(makeDir())
+                val dir = if (since != null) lazy(makeDir) else lazyOf(makeDir())
                 var offset = 0L
                 while (true) {
                     val page = sdk.read {
@@ -565,9 +606,9 @@ class TransferEngine(
                     }
                     for (child in page) {
                         if (child.isFolder) {
-                            folders += child.handle to { subfolder(localDir.value, child.name) }
+                            folders += child.handle to { dest.subfolder(dir.value, child.name) }
                         } else {
-                            addFile(child, localDir)
+                            addFile(child, dir)
                         }
                     }
                     if (page.size < LIST_PAGE) break
@@ -576,67 +617,6 @@ class TransferEngine(
                 batch.detail = buildString {
                     append("Scanning · ${plan.files} files to download")
                     if (skippedFiles > 0) append(" · $skippedFiles already downloaded")
-                }
-                dirty = true
-            }
-        } finally {
-            plan.close()
-        }
-        batch.record = batch.record.copy(
-            totalFiles = plan.files,
-            totalBytes = plan.bytes,
-            skippedFiles = skippedFiles,
-            skippedBytes = skippedBytes,
-        )
-    }
-
-    /**
-     * Like [prepareDownload], for private storage: plan entries name the folder path inside it
-     * ("private:a/b"). Files already stored there are skipped.
-     */
-    private suspend fun preparePrivateDownload(batch: ActiveBatch) = withContext(Dispatchers.IO) {
-        if (!privateFiles.available.value) throw IOException("Private storage isn't ready yet. Try again once you're signed in.")
-        val record = batch.record
-        val plan = PlanWriter(store.planFile(record.id), store)
-        val since = record.modifiedSince
-        var skippedFiles = 0L
-        var skippedBytes = 0L
-
-        fun addFile(node: MegaNode, path: String) {
-            if (since != null && node.modificationTime < since) return
-            if (privateFiles.find(node.handle, node.size) != null) {
-                skippedFiles++
-                skippedBytes += node.size
-                return
-            }
-            plan.add(PlanEntry(node.handle.toString(), PRIVATE_TARGET + path, node.size))
-        }
-
-        try {
-            val folders = ArrayDeque<Pair<Long, String>>()
-            for (source in record.sources) {
-                val node = sdk.read { getNodeByHandle(source.toLong()) } ?: continue
-                if (node.isFolder) folders += node.handle to safeName(node.name) else addFile(node, "")
-            }
-            while (folders.isNotEmpty()) {
-                ensureActive()
-                if (batch.cancelled) return@withContext
-                val (handle, path) = folders.removeFirst()
-                var offset = 0L
-                while (true) {
-                    val page = sdk.read {
-                        val filter = MegaSearchFilter.createInstance().apply { byLocationHandle(handle) }
-                        getChildren(filter, MegaApiJava.ORDER_DEFAULT_ASC, null, MegaSearchPage.createInstance(offset, LIST_PAGE))
-                    }
-                    for (child in page) {
-                        if (child.isFolder) folders += child.handle to "$path/${safeName(child.name)}" else addFile(child, path)
-                    }
-                    if (page.size < LIST_PAGE) break
-                    offset += LIST_PAGE
-                }
-                batch.detail = buildString {
-                    append("Scanning · ${plan.files} files to download")
-                    if (skippedFiles > 0) append(" · $skippedFiles already saved")
                 }
                 dirty = true
             }
@@ -792,15 +772,42 @@ class TransferEngine(
      * Writes a download from [source] instead of having the SDK fetch it: only what isn't on the
      * device is fetched. The caller has counted it in flight.
      */
-    private fun copyLocal(batch: ActiveBatch, entry: PlanEntry, name: String, handle: Long, size: Long, source: LocalSource) {
+    private fun copyLocal(batch: ActiveBatch, entry: PlanEntry, name: String, handle: Long, size: Long, source: LocalSource) =
+        appJob(batch, entry, name, size) { progress -> writeLocal(batch, entry, name, handle, size, source, progress) }
+
+    /**
+     * Runs a download the app does itself rather than the SDK: a copy from bytes on the device,
+     * or a download into private storage. It shows in the live list as it goes and is counted in
+     * the batch when it ends. The caller has counted it in flight.
+     */
+    private fun appJob(
+        batch: ActiveBatch,
+        entry: PlanEntry,
+        name: String,
+        size: Long,
+        work: suspend (progress: (doneBytes: Long) -> Unit) -> Boolean,
+    ) {
         batch.local[entry.src] = entry
         val tag = localTags.decrementAndGet()
         scope.launch(Dispatchers.IO) {
             var ok = false
             try {
-                localCopying.withPermit { ok = writeLocal(batch, entry, name, handle, size, source, tag) }
+                val started = System.currentTimeMillis()
+                var shown = 0L
+                localCopying.withPermit {
+                    ok = work { done ->
+                        val now = System.currentTimeMillis()
+                        if (now - shown >= LIVE_UPDATE_MS || done >= size) {
+                            shown = now
+                            val elapsed = (now - started).coerceAtLeast(1)
+                            live[tag] = LiveTransfer(batch.record.id, name, false, done, size, done * 1000 / elapsed)
+                            batch.lastEventAt = now
+                            dirty = true
+                        }
+                    }
+                }
             } catch (e: Exception) {
-                if (!batch.cancelled) Log.w(TAG, "Copy from the device failed: $name", e)
+                if (!batch.cancelled) Log.w(TAG, "Download failed: $name", e)
             } finally {
                 live.remove(tag)
                 batch.local.remove(entry.src)
@@ -825,7 +832,7 @@ class TransferEngine(
         handle: Long,
         size: Long,
         source: LocalSource,
-        tag: Int,
+        progress: (doneBytes: Long) -> Unit,
     ): Boolean {
         val dir = FileWrapper.getFromUri(entry.dst)?.takeIf { it.isFolder() }
             ?: throw IOException("The download folder can't be opened")
@@ -836,8 +843,6 @@ class TransferEngine(
         try {
             val fd = temp.getFileDescriptor(true)?.takeIf { it >= 0 } ?: throw IOException("Can't write $tempName")
             var done = 0L
-            val started = System.currentTimeMillis()
-            var shown = 0L
             ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.adoptFd(fd)).use { out ->
                 source.open().use { input ->
                     val buffer = ByteArray(COPY_BUFFER)
@@ -848,14 +853,7 @@ class TransferEngine(
                         if (n < 0) break
                         out.write(buffer, 0, n)
                         done += n
-                        val now = System.currentTimeMillis()
-                        if (now - shown > LIVE_UPDATE_MS) {
-                            shown = now
-                            val elapsed = (now - started).coerceAtLeast(1)
-                            live[tag] = LiveTransfer(batch.record.id, name, false, done, size, done * 1000 / elapsed)
-                            batch.lastEventAt = now
-                            dirty = true
-                        }
+                        progress(done)
                     }
                 }
             }
@@ -878,52 +876,21 @@ class TransferEngine(
      * already on the device are used instead of fetched. The caller has counted it in flight.
      */
     private fun privateJob(batch: ActiveBatch, entry: PlanEntry, node: MegaNode) {
-        batch.local[entry.src] = entry
-        val tag = localTags.decrementAndGet()
         val name = node.name ?: ""
         val size = node.size
         val handle = node.handle
         val modified = node.modificationTime
-        scope.launch(Dispatchers.IO) {
-            var ok = false
-            try {
-                localCopying.withPermit {
-                    val stored = privateFiles.begin(handle, name, size, modified, entry.dst.removePrefix(PRIVATE_TARGET))
-                    val source = runCatching { localSource(handle, size) }.getOrNull()
-                    val started = System.currentTimeMillis()
-                    var shown = 0L
-                    ok = privateDownloader.download(stored, source, object : dev.megaclient.privatefiles.PrivateDownloader.Control {
-                        override val cancelled get() = batch.cancelled
-                        override val paused get() = this@TransferEngine.paused
-                        override fun progress(doneBytes: Long) {
-                            val now = System.currentTimeMillis()
-                            if (now - shown < LIVE_UPDATE_MS && doneBytes < size) return
-                            shown = now
-                            val elapsed = (now - started).coerceAtLeast(1)
-                            live[tag] = LiveTransfer(batch.record.id, name, false, doneBytes, size, doneBytes * 1000 / elapsed)
-                            batch.lastEventAt = now
-                            dirty = true
-                        }
-                    })
-                    // A cancelled download leaves nothing behind.
-                    if (!ok && batch.cancelled) privateFiles.delete(listOf(stored.id))
-                }
-            } catch (e: Exception) {
-                if (!batch.cancelled) Log.w(TAG, "Private download failed: $name", e)
-            } finally {
-                live.remove(tag)
-                batch.local.remove(entry.src)
-                batch.lastEventAt = System.currentTimeMillis()
-                batch.inFlight.updateAndGet { (it - 1).coerceAtLeast(0) }
-                if (ok) {
-                    batch.completed.incrementAndGet()
-                    batch.completedBytes.addAndGet(size)
-                } else if (!batch.cancelled) {
-                    batch.failed.incrementAndGet()
-                }
-                dirty = true
-                pumpSignal.trySend(Unit)
-            }
+        appJob(batch, entry, name, size) { report ->
+            val stored = privateFiles.begin(handle, name, size, modified, entry.dst.removePrefix(PRIVATE_TARGET))
+            val source = runCatching { localSource(handle, size) }.getOrNull()
+            val ok = privateDownloader.download(stored, source, object : dev.megaclient.privatefiles.PrivateDownloader.Control {
+                override val cancelled get() = batch.cancelled
+                override val paused get() = this@TransferEngine.paused
+                override fun progress(doneBytes: Long) = report(doneBytes)
+            })
+            // A cancelled download leaves nothing behind.
+            if (!ok && batch.cancelled) privateFiles.delete(listOf(stored.id))
+            ok
         }
     }
 

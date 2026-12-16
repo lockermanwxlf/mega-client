@@ -45,7 +45,8 @@ import coil.size.Precision
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.megaclient.AppGraph
 import dev.megaclient.sdk.PreviewQueue
-import dev.megaclient.ui.common.rememberDownloader
+import dev.megaclient.ui.common.rememberViewerSave
+import dev.megaclient.ui.common.viewerSaveLabel
 import dev.megaclient.ui.media.MediaDetails
 import dev.megaclient.ui.media.MediaInfoSheet
 import dev.megaclient.ui.media.MediaTopBar
@@ -54,7 +55,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import dev.megaclient.sdk.FileKind
-import dev.megaclient.ui.privatefiles.rememberExporter
 import dev.megaclient.ui.privatefiles.siblingsOf
 import kotlinx.coroutines.launch
 import nz.mega.sdk.MegaApiJava
@@ -81,8 +81,7 @@ fun ImageScreen(
     /** Set to view a photo in private storage, swiping through that folder's photos. */
     privateId: String? = null,
 ) {
-    val download = rememberDownloader(graph)
-    val export = rememberExporter(graph)
+    val save = rememberViewerSave(graph)
     var photos by remember(handle, privateId) {
         val entry = privateId?.let(graph.privateFiles::byId)
         mutableStateOf(
@@ -162,10 +161,8 @@ fun ImageScreen(
             visible = chromeVisible,
             title = current.name,
             onBack = onBack,
-            onDownload = {
-                val entry = current.privateId?.let(graph.privateFiles::byId)
-                if (entry != null) export(listOf(entry)) else download(current.handle, current.name)
-            },
+            onDownload = { save(current.handle, current.name, current.privateId) },
+            downloadLabel = viewerSaveLabel(current.privateId),
             onInfo = if (privateId == null) ({ showInfo = true }) else null,
             onFullQuality = if (privateId == null && !policy.fullQuality && current.handle !in requested &&
                 graph.originals.cached(current.handle) == null

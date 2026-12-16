@@ -4,16 +4,12 @@ import android.text.format.Formatter
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,7 +23,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.megaclient.AppGraph
@@ -133,11 +128,11 @@ fun StorageSettings(graph: AppGraph) {
     )
 
     when (editing) {
-        "video" -> LimitDialog("Video cache limit", videoLimits, videoLimit, ::size, onDismiss = { editing = null }) {
+        "video" -> ChoiceDialog("Video cache limit", videoLimits, videoLimit, ::size, onDismiss = { editing = null }) {
             editing = null
             scope.launch(Dispatchers.IO) { graph.setVideoCacheLimit(it) }
         }
-        "photos" -> LimitDialog("Photo cache limit", photoLimits, photoLimit, ::size, onDismiss = { editing = null }) {
+        "photos" -> ChoiceDialog("Photo cache limit", photoLimits, photoLimit, ::size, onDismiss = { editing = null }) {
             editing = null
             scope.launch { graph.setPhotoCacheLimit(it) }
         }
@@ -194,15 +189,6 @@ fun TransferQuotaSettings(graph: AppGraph) {
     }
 }
 
-@Composable
-internal fun SectionTitle(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 16.dp, top = 24.dp, end = 16.dp, bottom = 4.dp),
-    )
-}
 
 @Composable
 private fun CacheRow(title: String, detail: String, onClick: (() -> Unit)?, onClear: () -> Unit, clearLabel: String = "Clear") {
@@ -221,35 +207,3 @@ private fun CacheRow(title: String, detail: String, onClick: (() -> Unit)?, onCl
     }
 }
 
-@Composable
-private fun LimitDialog(
-    title: String,
-    options: List<Long>,
-    current: Long,
-    label: (Long) -> String,
-    onDismiss: () -> Unit,
-    onPick: (Long) -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(Modifier.selectableGroup()) {
-                options.forEach { option ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .selectable(selected = option == current, onClick = { onPick(option) }, role = Role.RadioButton)
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = option == current, onClick = null)
-                        Spacer(Modifier.size(16.dp))
-                        Text(label(option))
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
-}

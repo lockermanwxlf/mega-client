@@ -19,7 +19,8 @@ import androidx.compose.runtime.setValue
 import android.view.View
 import androidx.media3.common.C
 import dev.megaclient.AppGraph
-import dev.megaclient.ui.common.rememberDownloader
+import dev.megaclient.ui.common.rememberViewerSave
+import dev.megaclient.ui.common.viewerSaveLabel
 import dev.megaclient.ui.media.MediaDetails
 import dev.megaclient.ui.media.MediaInfoSheet
 import dev.megaclient.ui.media.MediaTopBar
@@ -43,8 +44,7 @@ import androidx.media3.ui.PlayerView
 fun PlayerScreen(graph: AppGraph, viewModel: PlayerViewModel, onBack: () -> Unit, onOpenFolder: (Long) -> Unit) {
     val error by viewModel.error.collectAsStateWithLifecycle()
     val current by viewModel.current.collectAsStateWithLifecycle()
-    val download = rememberDownloader(graph)
-    val export = dev.megaclient.ui.privatefiles.rememberExporter(graph)
+    val save = rememberViewerSave(graph)
     val private = viewModel.privateId != null
     // The bar follows the player's own controls: a tap shows both, and both hide together.
     var controlsVisible by remember { mutableStateOf(true) }
@@ -56,7 +56,7 @@ fun PlayerScreen(graph: AppGraph, viewModel: PlayerViewModel, onBack: () -> Unit
         val player = viewModel.player
         details = loadMediaDetails(
             graph,
-            current.first,
+            current.handle,
             playerSize = player.videoSize.let { it.width to it.height },
             playerDurationMs = player.duration.takeIf { it != C.TIME_UNSET },
         )
@@ -93,12 +93,10 @@ fun PlayerScreen(graph: AppGraph, viewModel: PlayerViewModel, onBack: () -> Unit
         )
         MediaTopBar(
             visible = controlsVisible || error != null,
-            title = current.second,
+            title = current.name,
             onBack = onBack,
-            onDownload = {
-                val stored = if (private) graph.privateFiles.findByHandle(current.first) else null
-                if (stored != null) export(listOf(stored)) else download(current.first, current.second)
-            },
+            onDownload = { save(current.handle, current.name, current.privateId) },
+            downloadLabel = viewerSaveLabel(current.privateId),
             onInfo = if (private) null else ({ showInfo = true }),
         )
         if (showInfo) {

@@ -6,14 +6,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -21,9 +17,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -32,7 +26,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.megaclient.BuildConfig
@@ -89,26 +82,13 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
                     Text(if (downloadFolder == null) "Choose" else "Change")
                 }
             }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .toggleable(value = downloadToPrivate, onValueChange = settings::setDownloadToPrivate, role = Role.Switch)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Save downloads in private storage", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "The Download button in the photo, video and file viewers keeps an encrypted copy inside the " +
-                            "app instead of saving to the folder above. Find them in the Private tab. In Drive, " +
-                            "selected items have a button for each.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.size(16.dp))
-                Switch(checked = downloadToPrivate, onCheckedChange = null)
-            }
+            SwitchRow(
+                title = "Save downloads in private storage",
+                detail = "Downloads are kept as encrypted copies inside the app instead of saved to the folder " +
+                    "above. Find them in the Private tab.",
+                checked = downloadToPrivate,
+                onChange = settings::setDownloadToPrivate,
+            )
             Text(
                 "When a file is already in the download folder",
                 style = MaterialTheme.typography.bodyMedium,
@@ -117,62 +97,26 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
             )
             Column(Modifier.selectableGroup()) {
                 ExistingFileAction.entries.forEach { action ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = action == existingFiles,
-                                onClick = { settings.setExistingFiles(action) },
-                                role = Role.RadioButton,
-                            )
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        RadioButton(selected = action == existingFiles, onClick = null)
-                        Spacer(Modifier.size(16.dp))
-                        Column {
-                            Text(action.label, style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                action.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                    RadioRow(
+                        action.label,
+                        selected = action == existingFiles,
+                        onClick = { settings.setExistingFiles(action) },
+                        detail = action.description,
+                    )
                 }
             }
             SecuritySettings(graph)
             PhotoSettings(graph)
             StorageSettings(graph)
             TransferQuotaSettings(graph)
-            Text(
-                "Updates",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(start = 16.dp, top = 24.dp, end = 16.dp),
-            )
+            SectionTitle("Updates")
             if (BuildConfig.UPDATES_ENABLED) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .toggleable(
-                            value = includePreviews,
-                            onValueChange = settings::setIncludePreviews,
-                            role = Role.Switch,
-                        )
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Include preview builds", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            "Also offer the latest build of the main branch, not only releases.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(checked = includePreviews, onCheckedChange = null)
-                }
+                SwitchRow(
+                    title = "Include preview builds",
+                    detail = "Also offer the latest build of the main branch, not only releases.",
+                    checked = includePreviews,
+                    onChange = settings::setIncludePreviews,
+                )
             }
             Text(
                 buildString {

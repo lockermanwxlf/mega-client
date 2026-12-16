@@ -47,6 +47,7 @@ fun MediaTopBar(
     onDownload: (() -> Unit)?,
     onInfo: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    downloadLabel: String = "Download",
     /** Shown when the photo on screen is a preview and its original isn't loaded automatically. */
     onFullQuality: (() -> Unit)? = null,
 ) {
@@ -76,7 +77,7 @@ fun MediaTopBar(
                 IconButton(onClick = onFullQuality) { Icon(Icons.Outlined.Hd, "Load full quality", tint = Color.White) }
             }
             if (onDownload != null) {
-                IconButton(onClick = onDownload) { Icon(Icons.Outlined.Download, "Download", tint = Color.White) }
+                IconButton(onClick = onDownload) { Icon(Icons.Outlined.Download, downloadLabel, tint = Color.White) }
             }
             if (onInfo != null) {
                 IconButton(onClick = onInfo) { Icon(Icons.Outlined.Info, "Info", tint = Color.White) }

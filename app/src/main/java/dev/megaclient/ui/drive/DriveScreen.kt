@@ -1,15 +1,11 @@
 package dev.megaclient.ui.drive
 
 import android.net.Uri
-import android.text.format.DateUtils
-import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,24 +14,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Archive
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -50,7 +35,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,22 +42,16 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import dev.megaclient.AppGraph
 import dev.megaclient.sdk.FileKind
 import dev.megaclient.sdk.NodeAttributeLoader
@@ -81,7 +59,12 @@ import dev.megaclient.sdk.PreviewQueue
 import dev.megaclient.sdk.NodeRow
 import dev.megaclient.session.SessionState
 import dev.megaclient.ui.common.AppOverflowMenu
+import dev.megaclient.ui.common.FileListRow
+import dev.megaclient.ui.common.LocalOpenNode
+import dev.megaclient.ui.common.NodeIcon
+import dev.megaclient.ui.common.SelectionTopBar
 import dev.megaclient.ui.common.rememberBatchDownloader
+import dev.megaclient.ui.common.sizeAndDate
 import dev.megaclient.util.Storage
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -92,9 +75,6 @@ fun DriveScreen(
     viewModel: DriveViewModel,
     onBack: (() -> Unit)?,
     onOpenFolder: (Long) -> Unit,
-    onOpenVideo: (handle: Long, parent: Long) -> Unit,
-    onOpenImage: (Long) -> Unit,
-    onOpenFile: (Long) -> Unit,
     onOpenSettings: () -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -121,6 +101,7 @@ fun DriveScreen(
     }
 
     val download = rememberBatchDownloader(graph)
+    val openNode = LocalOpenNode.current
     // Long-pressing a row starts selecting; the top bar then acts on the selection.
     var selected by rememberSaveable(stateSaver = HandleSetSaver) { mutableStateOf(emptySet<Long>()) }
     val selecting = selected.isNotEmpty()
@@ -159,23 +140,13 @@ fun DriveScreen(
     Scaffold(
         topBar = {
             if (selecting) {
-                TopAppBar(
-                    title = { Text("${selected.size} selected") },
-                    navigationIcon = {
-                        IconButton(onClick = { selected = emptySet() }) { Icon(Icons.Default.Close, "Cancel selection") }
-                    },
-                    actions = {
-                        IconButton(onClick = { selected = state.rows.mapTo(HashSet()) { it.handle } }) {
-                            Icon(Icons.Default.SelectAll, "Select all")
-                        }
-                        IconButton(onClick = ::downloadSelected) {
-                            Icon(Icons.Default.Download, "Download")
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    ),
-                )
+                SelectionTopBar(
+                    count = selected.size,
+                    onCancel = { selected = emptySet() },
+                    onSelectAll = { selected = state.rows.mapTo(HashSet()) { it.handle } },
+                ) {
+                    IconButton(onClick = ::downloadSelected) { Icon(Icons.Default.Download, "Download") }
+                }
                 return@Scaffold
             }
             TopAppBar(
@@ -232,12 +203,7 @@ fun DriveScreen(
                                 toggle(row)
                                 return@NodeList
                             }
-                            when (row.kind) {
-                                FileKind.FOLDER -> onOpenFolder(row.handle)
-                                FileKind.VIDEO, FileKind.AUDIO -> state.folderHandle?.let { onOpenVideo(row.handle, it) }
-                                FileKind.IMAGE -> onOpenImage(row.handle)
-                                else -> onOpenFile(row.handle)
-                            }
+                            openNode.open(row.handle, row.kind, state.folderHandle ?: return@NodeList)
                         },
                     )
                 }
@@ -301,30 +267,14 @@ private fun NodeList(
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
         items(rows, key = { it.handle }) { row ->
             val isSelected = row.handle in selected
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(if (isSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                    .combinedClickable(onClick = { onClick(row) }, onLongClick = { onLongClick(row) })
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (isSelected) {
-                    Icon(
-                        Icons.Default.CheckCircle,
-                        contentDescription = "Selected",
-                        modifier = Modifier.size(40.dp),
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                } else {
-                    NodeIcon(row, thumbnails)
-                }
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(row.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-                    Text(subtitle(row), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+            FileListRow(
+                name = row.name,
+                subtitle = subtitle(row),
+                selected = isSelected,
+                onClick = { onClick(row) },
+                onLongClick = { onLongClick(row) },
+                icon = { NodeIcon(row, thumbnails, selected = isSelected) },
+            )
         }
         if (loadingMore) {
             item(key = "loading-more") {
@@ -369,42 +319,8 @@ private const val PREFETCH_BEHIND = 10
 @Composable
 private fun subtitle(row: NodeRow): String {
     val context = LocalContext.current
-    val modified = if (row.modified > 0) {
-        DateUtils.getRelativeTimeSpanString(row.modified * 1000).toString()
-    } else ""
-    return if (row.isFolder) modified.ifEmpty { "Folder" }
-    else listOf(Formatter.formatShortFileSize(context, row.size), modified).filter { it.isNotEmpty() }.joinToString(" · ")
-}
-
-@Composable
-internal fun NodeIcon(row: NodeRow, thumbnails: NodeAttributeLoader) {
-    val iconSize = Modifier.size(40.dp)
-    if (row.hasThumbnail) {
-        // Only rows on screen are composed, so only visible thumbnails are ever requested.
-        val file by produceState(thumbnails.cached(row.handle), row.handle) {
-            if (value == null) value = thumbnails.get(row.handle)
-        }
-        if (file != null) {
-            AsyncImage(
-                model = file,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = iconSize.clip(RoundedCornerShape(6.dp)),
-            )
-            return
-        }
-    }
-    Icon(kindIcon(row.kind), contentDescription = null, modifier = iconSize, tint = MaterialTheme.colorScheme.primary)
-}
-
-internal fun kindIcon(kind: FileKind): ImageVector = when (kind) {
-    FileKind.FOLDER -> Icons.Default.Folder
-    FileKind.VIDEO -> Icons.Default.Movie
-    FileKind.IMAGE -> Icons.Default.Image
-    FileKind.AUDIO -> Icons.Default.AudioFile
-    FileKind.DOCUMENT -> Icons.Default.Description
-    FileKind.ARCHIVE -> Icons.Default.Archive
-    FileKind.OTHER -> Icons.AutoMirrored.Filled.InsertDriveFile
+    return if (row.isFolder) sizeAndDate(context, null, row.modified).ifEmpty { "Folder" }
+    else sizeAndDate(context, row.size, row.modified)
 }
 
 @Composable

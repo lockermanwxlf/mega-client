@@ -32,8 +32,6 @@ data class PrivateEntry(
     val path: String,
     val added: Long,
     val complete: Boolean = false,
-    /** While downloading: the parts already written (see [PrivateDownloader]). */
-    val doneParts: List<Int> = emptyList(),
 )
 
 /**
@@ -41,6 +39,9 @@ data class PrivateEntry(
  * instead of in a folder other apps can read. Each account has its own folder, named by a hash
  * of its key; the list of files (names included) is itself encrypted. Until the key is known
  * (locked, or signed out) nothing here can be read.
+ *
+ * A file being downloaded lives in the folder's [SINK_FOLDER] subfolder, where the SDK's
+ * transfer queue hands its bytes to [PrivateSink]; once complete it moves up next to the others.
  */
 class PrivateFiles(private val base: File, session: SessionManager, private val scope: CoroutineScope) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -52,6 +53,9 @@ class PrivateFiles(private val base: File, session: SessionManager, private val 
     @Volatile
     private var dataKey: ByteArray? = null
     private var indexKey: ByteArray? = null
+
+    @Volatile
+    private var partialKey: ByteArray? = null
 
     private val _entries = MutableStateFlow<List<PrivateEntry>>(emptyList())
 
@@ -75,11 +79,12 @@ class PrivateFiles(private val base: File, session: SessionManager, private val 
 
     private fun open(storageKey: ByteArray) = synchronized(lock) {
         val folder = File(base, Hkdf.hmac(storageKey, "account folder".toByteArray()).take(8).joinToString("") { "%02x".format(it) })
-        folder.mkdirs()
+        File(folder, SINK_FOLDER).mkdirs()
         dir = folder
         dataKey = Hkdf.derive(storageKey, "private files")
         indexKey = Hkdf.derive(storageKey, "private index")
-        _entries.value = try {
+        partialKey = Hkdf.derive(storageKey, "private partial segments")
+        val loaded = try {
             indexFile(folder).takeIf { it.exists() }
                 ?.let { json.decodeFromString<List<PrivateEntry>>(String(SegmentedFile.readSmall(it, indexKey!!), Charsets.UTF_8)) }
                 .orEmpty()
@@ -87,7 +92,21 @@ class PrivateFiles(private val base: File, session: SessionManager, private val 
             Log.e(TAG, "Private files list can't be read", e)
             emptyList()
         }
+        // A download is complete once its file is moved into place; the list saying so is
+        // written a moment later, so the app may have stopped in between.
+        val healed = loaded.map { entry ->
+            if (!entry.complete && isWhole(folder, entry.id)) entry.copy(complete = true) else entry
+        }
+        _entries.value = healed
         _available.value = true
+        if (healed != loaded) saveNow()
+    }
+
+    /** Whether [id]'s file is in place with every segment written. */
+    private fun isWhole(folder: File, id: String): Boolean {
+        val file = File(folder, "$id.mcs")
+        if (!file.exists() || File(File(folder, SINK_FOLDER), id).exists()) return false
+        return runCatching { SegmentedFile.reopen(file, dataKey!!).use { it.isWhole() } }.getOrDefault(false)
     }
 
     private fun close() = synchronized(lock) {
@@ -95,15 +114,32 @@ class PrivateFiles(private val base: File, session: SessionManager, private val 
         dir = null
         dataKey = null
         indexKey = null
+        partialKey = null
         _entries.value = emptyList()
         _available.value = false
     }
 
     private fun indexFile(folder: File) = File(folder, "index.mcs")
 
-    private fun dataFile(id: String): File = File(dir ?: throw IOException("Private storage is locked"), "$id.mcs")
+    private fun folder(): File = dir ?: throw IOException("Private storage is locked")
 
-    private fun key(): ByteArray = dataKey ?: throw IOException("Private storage is locked")
+    private fun dataFile(id: String): File = File(folder(), "$id.mcs")
+
+    /** Where [id] is written while it downloads. */
+    internal fun sinkFile(id: String): File = File(File(folder(), SINK_FOLDER), id)
+
+    /** Where [PrivateSink] keeps [id]'s partly received segments while it downloads. */
+    internal fun partialFile(id: String): File = File(File(folder(), SINK_FOLDER), "$id.partial")
+
+    /**
+     * The folder to give the SDK as a download's target, with the entry's id as the file name,
+     * so the transfer queue hands the bytes to [PrivateSink]. Null while locked.
+     */
+    fun sinkFolder(): String? = dir?.let { File(it, SINK_FOLDER).path + "/" }
+
+    internal fun key(): ByteArray = dataKey ?: throw IOException("Private storage is locked")
+
+    internal fun partialKey(): ByteArray = partialKey ?: throw IOException("Private storage is locked")
 
     /** The complete stored copy of [handle] with this [size], if there is one. */
     fun find(handle: Long, size: Long): PrivateEntry? =
@@ -129,39 +165,32 @@ class PrivateFiles(private val base: File, session: SessionManager, private val 
         entry
     }
 
-    /** A writer for [entry]'s file: the one started before if parts are done, or a new one. */
-    fun writer(entry: PrivateEntry): SegmentedFile.Writer {
-        val file = dataFile(entry.id)
-        if (entry.doneParts.isNotEmpty() && file.exists()) {
-            runCatching { return SegmentedFile.reopen(file, key()) }
-        }
-        if (entry.doneParts.isNotEmpty()) setParts(entry.id, emptyList())
-        return SegmentedFile.create(file, key(), entry.size)
+    /** Moves [id]'s finished file into place and marks it complete. */
+    internal fun completed(id: String) {
+        if (!sinkFile(id).renameTo(dataFile(id))) throw IOException("Couldn't move $id into place")
+        partialFile(id).delete()
+        update { list -> list.map { if (it.id == id) it.copy(complete = true) else it } }
     }
-
-    fun setParts(id: String, parts: List<Int>) = update { list -> list.map { if (it.id == id) it.copy(doneParts = parts) else it } }
-
-    fun partDone(id: String, part: Int) = update { list ->
-        list.map { if (it.id == id && part !in it.doneParts) it.copy(doneParts = it.doneParts + part) else it }
-    }
-
-    fun completed(id: String) = update { list -> list.map { if (it.id == id) it.copy(complete = true, doneParts = emptyList()) else it } }
 
     /** Deletes these files (finished or not). */
     fun delete(ids: Collection<String>) {
         val gone = ids.toSet()
         update { list -> list.filter { it.id !in gone } }
-        for (id in gone) runCatching { dataFile(id).delete() }
+        for (id in gone) {
+            runCatching { dataFile(id).delete() }
+            runCatching { sinkFile(id).delete() }
+            runCatching { partialFile(id).delete() }
+        }
     }
 
-    /** Bytes used on the device by this account's files. */
-    fun bytesUsed(): Long = dir?.listFiles()?.sumOf { it.length() } ?: 0L
+    /** Bytes used on the device by this account's files, downloads in progress included. */
+    fun bytesUsed(): Long = dir?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
 
     /** Deletes every account's private files, including ones that can't be opened now. */
     fun deleteEverything() = synchronized(lock) {
         _entries.value = emptyList()
         base.listFiles()?.forEach { it.deleteRecursively() }
-        dir?.mkdirs()
+        dir?.let { File(it, SINK_FOLDER).mkdirs() }
         saveNow()
     }
 
@@ -183,8 +212,11 @@ class PrivateFiles(private val base: File, session: SessionManager, private val 
         }.onFailure { Log.e(TAG, "Saving the private files list failed", it) }
     }
 
-    private companion object {
-        const val TAG = "PrivateFiles"
-        const val SAVE_DELAY_MS = 1000L
+    companion object {
+        private const val TAG = "PrivateFiles"
+        private const val SAVE_DELAY_MS = 1000L
+
+        /** The SDK hands over, rather than writes, downloads into a folder by this name. */
+        const val SINK_FOLDER = "mega-client-sink"
     }
 }

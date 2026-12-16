@@ -1,5 +1,6 @@
 package dev.megaclient.ui.privatefiles
 
+import android.util.Log
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -26,7 +27,7 @@ fun rememberExporter(graph: AppGraph): (List<PrivateEntry>) -> Unit {
             val saved = entries.count { entry ->
                 runCatching {
                     Storage.saveStream(context, folder, graph.privateFiles.reader(entry).stream(), entry.name)
-                }.getOrDefault(false)
+                }.onFailure { Log.w("Export", "Saving ${entry.name} failed", it) }.getOrDefault(false)
             }
             withContext(Dispatchers.Main) {
                 val message = when {

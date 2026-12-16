@@ -1,0 +1,467 @@
+mega-client: downloads into the app's encrypted storage through the transfer queue.
+
+A download whose target is a file directly inside a folder named "mega-client-sink" isn't written
+by the SDK: each decrypted block it would write goes to MegaTransferListener::onTransferData (the
+transfer's own listener and every global transfer listener, on the SDK thread), with its place in
+the file in MegaTransfer::getSinkPosition. The app encrypts and stores it there, so the file is
+never on the device in the clear, while the download still gets the queue's parallel connections,
+retries, speed limit and quota handling, and its MAC is checked like any other download's.
+
+Such a download never shares a Transfer with another one, resumes only its own cached transfer,
+skips the collision check (the app's partial file at the target is where it resumes), and isn't
+renamed, timestamped or fingerprinted when it finishes. When it starts from the beginning, the app
+is told (position -1, no bytes) so it can start its file over.
+
+diff --git a/include/mega/megaapp.h b/include/mega/megaapp.h
+index b6f6a6b..081bf5f 100644
+--- a/include/mega/megaapp.h
++++ b/include/mega/megaapp.h
+@@ -354,6 +354,12 @@ struct MEGA_API MegaApp
+     virtual void transfer_update(Transfer*) { }
+     virtual void transfer_complete(Transfer*) { }
+ 
++    // mega-client: bytes of a download into the app's own storage (see isDownloadSinkPath), in
++    // place of writing them to a file. [pos] is where they go in the file; a call with pos -1 and
++    // no bytes means the download starts over from the beginning. Returns false if they couldn't
++    // be stored, which fails the transfer.
++    virtual bool transfer_sink_write(Transfer*, const byte*, size_t, m_off_t) { return false; }
++
+     // ----- sync callbacks below, which occur on the syncs thread
+     // ----- (other callbacks occur on the client thread)
+ 
+diff --git a/include/mega/transfer.h b/include/mega/transfer.h
+index 66eb81b..aeb6323 100644
+--- a/include/mega/transfer.h
++++ b/include/mega/transfer.h
+@@ -101,6 +101,14 @@ public:
+ #endif
+ 
+ // pending/active up/download ordered by file fingerprint (size - mtime - sparse CRC)
++// mega-client: a download whose target is a file directly inside a folder named
++// "mega-client-sink" is never written by the SDK. Its decrypted bytes go to the app
++// (MegaApp::transfer_sink_write), which stores them encrypted at that path, so the file is never
++// on the device in the clear. It still goes through the transfer queue (parallel connections,
++// retries, quotas) and is checked against the file's MAC. Such a download never shares a
++// Transfer with another one, and the SDK doesn't rename, timestamp or fingerprint the result.
++bool isDownloadSinkPath(const LocalPath& path);
++
+ struct MEGA_API Transfer : public FileFingerprint
+ {
+     // PUT or GET
+diff --git a/include/megaapi.h b/include/megaapi.h
+index fc02c2d..7830b43 100644
+--- a/include/megaapi.h
++++ b/include/megaapi.h
+@@ -7470,6 +7470,20 @@ class MegaTransfer
+          */
+         virtual long long getEndPos() const;
+ 
++        /**
++         * @brief mega-client: where the bytes given to MegaTransferListener::onTransferData go in
++         * the file, for a download into the app's own storage (a target file directly inside a
++         * folder named "mega-client-sink"). -1 with no bytes means the download starts over.
++         *
++         * The SDK doesn't write such a download: each block it would write to the file is given to
++         * onTransferData of the transfer's listener and of every listener added with
++         * MegaApi::addTransferListener, on the SDK thread, which must store it before returning
++         * true. Returning false fails the transfer.
++         *
++         * @return The position of the current block, or -1
++         */
++        virtual long long getSinkPosition() const;
++
+ 		/**
+ 		 * @brief Returns the name of the file that is being transferred
+ 		 *
+diff --git a/include/megaapi_impl.h b/include/megaapi_impl.h
+index dc27ff0..edbeb61 100644
+--- a/include/megaapi_impl.h
++++ b/include/megaapi_impl.h
+@@ -1936,6 +1936,7 @@ class MegaTransferPrivate : public MegaTransfer, public Cacheable
+         void setParentHandle(MegaHandle newParentHandle);
+         void setStartPos(long long newStartPos);
+         void setEndPos(long long newEndPos);
++        void setSinkPosition(long long position);
+         void setNumRetry(int newRetryCount);
+         void setStage(unsigned mStage);
+         void setMaxRetries(int newMaxRetryCount);
+@@ -1991,6 +1992,7 @@ class MegaTransferPrivate : public MegaTransfer, public Cacheable
+         MegaHandle getParentHandle() const override;
+         long long getStartPos() const override;
+         long long getEndPos() const override;
++        long long getSinkPosition() const override;
+         const char* getFileName() const override;
+         MegaTransferListener* getListener() const override;
+         int getNumRetry() const override;
+@@ -2121,6 +2123,7 @@ protected:
+ 
+         long long startPos;
+         long long endPos;
++        long long sinkPosition = -1;
+         int retry;
+         int maxRetries;
+ 
+@@ -6066,6 +6069,7 @@ public:
+         void file_complete(File*) override;
+ 
+         void transfer_complete(Transfer *) override;
++        bool transfer_sink_write(Transfer*, const byte*, size_t, m_off_t) override;
+         void transfer_removed(Transfer *) override;
+ 
+         void
+diff --git a/src/megaapi.cpp b/src/megaapi.cpp
+index 2984f5d..09ca678 100644
+--- a/src/megaapi.cpp
++++ b/src/megaapi.cpp
+@@ -1406,6 +1406,11 @@ long long MegaTransfer::getStartPos() const
+ 	return 0;
+ }
+ 
++long long MegaTransfer::getSinkPosition() const
++{
++    return -1;
++}
++
+ long long MegaTransfer::getEndPos() const
+ {
+ 	return 0;
+diff --git a/src/megaapi_impl.cpp b/src/megaapi_impl.cpp
+index 9dbb90a..db44e93 100644
+--- a/src/megaapi_impl.cpp
++++ b/src/megaapi_impl.cpp
+@@ -3265,6 +3265,7 @@ MegaTransferPrivate::MegaTransferPrivate(const MegaTransferPrivate *transfer)
+     this->setParentHandle(transfer->getParentHandle());
+     this->setStartPos(transfer->getStartPos());
+     this->setEndPos(transfer->getEndPos());
++    this->setSinkPosition(transfer->getSinkPosition());
+     this->setParentPath(transfer->getParentPath());
+     this->setNumRetry(transfer->getNumRetry());
+     this->setMaxRetries(transfer->getMaxRetries());
+@@ -3444,6 +3445,16 @@ long long MegaTransferPrivate::getStartPos() const
+     return startPos;
+ }
+ 
++long long MegaTransferPrivate::getSinkPosition() const
++{
++    return sinkPosition;
++}
++
++void MegaTransferPrivate::setSinkPosition(long long position)
++{
++    sinkPosition = position;
++}
++
+ long long MegaTransferPrivate::getEndPos() const
+ {
+     return endPos;
+@@ -6944,6 +6955,12 @@ MegaFileGet *MegaFileGet::unserialize(string *d)
+ 
+ void MegaFileGet::prepare(FileSystemAccess&)
+ {
++    // mega-client: a sink download is "written" at its target, where the app keeps it.
++    if (transfer->localfilename.empty() && isDownloadSinkPath(getLocalname()))
++    {
++        transfer->localfilename = getLocalname();
++        return;
++    }
+     if (transfer->localfilename.empty())
+     {
+         transfer->localfilename = getLocalname();
+@@ -14742,6 +14759,35 @@ void MegaApiImpl::transfer_prepare(Transfer *t)
+     }
+ }
+ 
++// mega-client: see MegaTransfer::getSinkPosition.
++bool MegaApiImpl::transfer_sink_write(Transfer* t, const byte* data, size_t len, m_off_t pos)
++{
++    if (t->files.size() != 1)
++    {
++        return false;
++    }
++    MegaTransferPrivate* transfer = getMegaTransferPrivate(t->files.front()->tag);
++    if (!transfer)
++    {
++        return false;
++    }
++    static char none = 0;
++    char* bytes = len ? reinterpret_cast<char*>(const_cast<byte*>(data)) : &none;
++    transfer->setSinkPosition(pos);
++    transfer->setNotificationNumber(++notificationNumber);
++    bool stored = false;
++    for (auto it = transferListeners.begin(); it != transferListeners.end();)
++    {
++        stored = (*it++)->onTransferData(api, transfer, bytes, len) || stored;
++    }
++    if (MegaTransferListener* listener = transfer->getListener())
++    {
++        stored = listener->onTransferData(api, transfer, bytes, len) || stored;
++    }
++    transfer->setSinkPosition(-1);
++    return stored;
++}
++
+ void MegaApiImpl::transfer_update(Transfer *t)
+ {
+     for (file_list::iterator it = t->files.begin(); it != t->files.end(); it++)
+@@ -21413,6 +21459,13 @@ unsigned MegaApiImpl::sendPendingTransfers(TransferQueue *queue, MegaRecursiveOp
+                     wLocalPath.appendWithSeparator(name, true);
+                     transfer->setLocalPath(wLocalPath); // retry requires path set
+ 
++                    // mega-client: the app's own encrypted file for a sink download is no
++                    // collision: it's where the download resumes.
++                    if (isDownloadSinkPath(wLocalPath))
++                    {
++                        transfer->setCollisionCheckResult(CollisionChecker::Result::Download);
++                    }
++
+                     // collision check if hasn't been checked yet
+                     auto fa = fsAccess->newfileaccess();
+                     if (fa &&
+diff --git a/src/megaclient.cpp b/src/megaclient.cpp
+index 0b03520..2a27035 100644
+--- a/src/megaclient.cpp
++++ b/src/megaclient.cpp
+@@ -19421,6 +19421,12 @@ bool MegaClient::startxfer(direction_t d, File* f, TransferDbCommitter& committe
+         for (auto it = range.first; it != range.second; ++it)
+         {
+             if (it->second->files.empty()) continue;
++            // mega-client: a sink download's bytes go to one place in the app; it never shares.
++            if (d == GET && (isDownloadSinkPath(f->getLocalname()) ||
++                             isDownloadSinkPath(it->second->files.front()->getLocalname())))
++            {
++                continue;
++            }
+             if (d == GET)
+             {
+                 File* f2 = it->second->files.front();
+@@ -19538,7 +19544,12 @@ bool MegaClient::startxfer(direction_t d, File* f, TransferDbCommitter& committe
+                 else
+                 {
+                     // for downloads, check for the same source node
+-                    if (it->second->downloadFileHandle == f->h &&
++                    // mega-client: a sink download resumes only its own transfer (same target),
++                    // and no other download resumes one.
++                    bool sinkMatches = isDownloadSinkPath(f->getLocalname())
++                        ? it->second->localfilename == f->getLocalname()
++                        : !isDownloadSinkPath(it->second->localfilename);
++                    if (sinkMatches && it->second->downloadFileHandle == f->h &&
+                        !it->second->downloadFileHandle.isUndef())
+                     {
+                         // the exact same cloud file, so use this one
+@@ -19658,7 +19669,9 @@ bool MegaClient::startxfer(direction_t d, File* f, TransferDbCommitter& committe
+                     }
+                     else
+                     {
+-                        if (t->progresscompleted > fa->size)
++                        // mega-client: the app's encrypted file for a sink download isn't
++                        // the same size as the bytes in it; the app checks it itself.
++                        if (t->progresscompleted > fa->size && !isDownloadSinkPath(t->localfilename))
+                         {
+                             LOG_warn << "Truncated temporary file: " << t->localfilename;
+                             t->chunkmacs.clear();
+diff --git a/src/transfer.cpp b/src/transfer.cpp
+index cabe43b..5d7bd47 100644
+--- a/src/transfer.cpp
++++ b/src/transfer.cpp
+@@ -35,6 +35,29 @@
+ 
+ namespace mega {
+ 
++bool isDownloadSinkPath(const LocalPath& path)
++{
++    if (path.empty() || path.isURI())
++    {
++        return false;
++    }
++    // By the path's text: parentPath() keeps a trailing separator, so its leafName() is empty.
++    std::string text = path.toPath(false);
++    auto leaf = text.find_last_of('/');
++    if (leaf == std::string::npos || leaf + 1 == text.size())
++    {
++        return false;
++    }
++    auto end = text.find_last_not_of('/', leaf);
++    if (end == std::string::npos)
++    {
++        return false;
++    }
++    auto start = text.find_last_of('/', end);
++    start = start == std::string::npos ? 0 : start + 1;
++    return text.compare(start, end + 1 - start, std::string("mega-client-sink")) == 0;
++}
++
+ #ifdef MEGA_USE_WSUPLOAD
+ namespace {
+ 
+@@ -1076,11 +1099,15 @@ void Transfer::complete(TransferDbCommitter& committer)
+         // disconnect temp file from slot...
+         slot->fa.reset();
+ 
++        // mega-client: the app stored a sink download's bytes itself; there's no file here to
++        // timestamp, fingerprint or move into place.
++        const bool sink = isDownloadSinkPath(localfilename);
++
+         // FIXME: multiple overwrite race conditions below (make copies
+         // from open file instead of closing/reopening!)
+ 
+         // set timestamp (subsequent moves & copies are assumed not to alter mtime)
+-        success = client->fsaccess->setmtimelocal(localfilename, mtime);
++        success = sink || client->fsaccess->setmtimelocal(localfilename, mtime);
+ #ifdef __ANDROID__
+         bool andSuccessNonTransient{false};
+ #endif
+@@ -1137,7 +1164,7 @@ void Transfer::complete(TransferDbCommitter& committer)
+             }
+         }
+ 
+-        if (!fixedfingerprint && success &&
++        if (!sink && !fixedfingerprint && success &&
+             fa->fopen(localfilename, OPEN_RDONLY, FSLogging::logOnError))
+         {
+             fingerprint.genfingerprint(fa.get());
+@@ -1264,7 +1291,7 @@ void Transfer::complete(TransferDbCommitter& committer)
+                 (*it)->updatelocalname();
+             }
+ 
+-            if (!downloadDistributor)
++            if (!downloadDistributor && !sink)
+             {
+                 // we keep the old one in case there was a temporary_error previously
+                 downloadDistributor.reset(new FileDistributor(localfilename, files.size(), mtime, *this));
+@@ -1291,7 +1318,7 @@ void Transfer::complete(TransferDbCommitter& committer)
+                 // it may update the path to include (n) if there is a clash
+                 bool name_too_long = false;
+                 auto r = toTargetNameExistsResolution((*it)->getCollisionResolution());
+-                success = downloadDistributor->distributeTo(finalpath, *client->fsaccess, r, transient_error, name_too_long, nullptr);
++                success = sink || downloadDistributor->distributeTo(finalpath, *client->fsaccess, r, transient_error, name_too_long, nullptr);
+ 
+                 if (success)
+                 {
+@@ -1303,7 +1330,7 @@ void Transfer::complete(TransferDbCommitter& committer)
+                     continue;
+                 }
+ 
+-                if (success)
++                if (success && !sink)
+                 {
+                     // set missing node attributes
+                     if ((*it)->hprivate && !(*it)->hforeign && (n = client->nodeByHandle((*it)->h)))
+diff --git a/src/transferslot.cpp b/src/transferslot.cpp
+index 63260b9..4dfff9b 100644
+--- a/src/transferslot.cpp
++++ b/src/transferslot.cpp
+@@ -52,6 +52,105 @@ void TransferSlotFileAccess::reset(std::unique_ptr<FileAccess>&& p)
+     transfer->bt.enable(!!p);
+ }
+ 
++// mega-client: the "file" a sink download (see isDownloadSinkPath) is written to. Every write
++// goes to the app, which stores the bytes encrypted; nothing is written here.
++class DownloadSinkFileAccess : public FileAccess
++{
++    Transfer* transfer;
++
++public:
++    DownloadSinkFileAccess(Transfer* t)
++        : FileAccess(t->client->fsaccess->waiter)
++        , transfer(t)
++    {
++    }
++
++    bool fopen(const LocalPath&,
++               OpenFlag flag,
++               FSLogging,
++               DirAccess* = nullptr,
++               bool = false,
++               bool = false,
++               LocalPath* = nullptr) override
++    {
++        retry = false;
++        if ((flag & OPEN_ACCMODE) == OPEN_RDONLY)
++        {
++            return false;
++        }
++        // With no chunk done, the download starts from the beginning: the app starts its file
++        // over too, so no part of it is ever encrypted twice with different contents.
++        if (!transfer->chunkmacs.size() &&
++            !transfer->client->app->transfer_sink_write(transfer, nullptr, 0, -1))
++        {
++            return false;
++        }
++        type = FILENODE;
++        size = 0;
++        fopenSucceeded = true;
++        return true;
++    }
++
++    void fclose() override {}
++
++    bool fwrite(const void* buffer,
++                unsigned long length,
++                m_off_t position,
++                unsigned long* numWritten = nullptr,
++                bool* retry = nullptr) override
++    {
++        bool ok = transfer->client->app->transfer_sink_write(transfer,
++                                                             static_cast<const byte*>(buffer),
++                                                             length,
++                                                             position);
++        if (numWritten)
++        {
++            *numWritten = ok ? length : 0;
++        }
++        if (retry)
++        {
++            *retry = false;
++        }
++        this->retry = false;
++        return ok;
++    }
++
++    bool fstat(m_time_t&, m_off_t&) override { return false; }
++
++    bool ftouch(m_time_t) override { return true; }
++
++    bool ftruncate(m_off_t) override { return true; }
++
++    void updatelocalname(const LocalPath&, bool) override {}
++
++    bool setSparse() override { return false; }
++
++    auto getFileSize() const -> std::optional<std::pair<std::uint64_t, std::uint64_t>> override
++    {
++        return std::nullopt;
++    }
++
++    AutoFileHandle dupFileDescriptor() override { return AutoFileHandle{}; }
++
++protected:
++    bool sysread(void*, unsigned long, m_off_t, bool*, int*) override { return false; }
++
++    bool sysstat(m_time_t*, m_off_t*, FSLogging) override { return false; }
++
++    bool sysopen(bool, FSLogging) override { return false; }
++
++    void sysclose() override {}
++};
++
++static std::unique_ptr<FileAccess> newSlotFileAccess(Transfer* t)
++{
++    if (t->type == GET && isDownloadSinkPath(t->localfilename))
++    {
++        return std::make_unique<DownloadSinkFileAccess>(t);
++    }
++    return t->client->fsaccess->newfileaccess();
++}
++
+ double stats::TransferSlotStats::failedRequestRatio() const
+ {
+     assert(mNumFailedRequests <= mNumTotalRequests);
+@@ -104,7 +203,7 @@ const m_off_t TransferSlot::MIN_FILESIZE_FOR_MULTIPLE_CONNECTIONS = 131072 + 1;
+ const m_off_t TransferSlot::MAX_GAP_SIZE = 256 * 1024 * 1024; // 256 MB
+ 
+ TransferSlot::TransferSlot(Transfer* ctransfer)
+-    : fa(ctransfer->client->fsaccess->newfileaccess(), ctransfer)
++    : fa(newSlotFileAccess(ctransfer), ctransfer)
+     , retrybt(ctransfer->client->rng, ctransfer->client->transferSlotsBackoff)
+ {
+     starttime = 0;

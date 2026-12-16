@@ -47,9 +47,14 @@ object SegmentedFile {
     /** Continues writing a file made by [create], e.g. after the app restarted mid-download. */
     fun reopen(file: File, key: ByteArray): Writer {
         val raf = RandomAccessFile(file, "rw")
-        val header = ByteArray(HEADER).also { raf.readFully(it) }
-        val (length, salt) = parseHeader(header)
-        return Writer(raf, fileKey(key, salt), header, length)
+        try {
+            val header = ByteArray(HEADER).also { raf.readFully(it) }
+            val (length, salt) = parseHeader(header)
+            return Writer(raf, fileKey(key, salt), header, length)
+        } catch (e: Exception) {
+            raf.close()
+            throw e
+        }
     }
 
     fun open(file: File, key: ByteArray): Reader {
@@ -92,20 +97,41 @@ object SegmentedFile {
         private val channel: FileChannel = raf.channel
 
         /**
-         * Writes segment [index] from [plain] (its first [size] bytes). Every segment but the last
-         * must be exactly [SEGMENT] bytes. Safe to call from several threads for different segments.
+         * Writes segment [index] from [plain] ([size] bytes from [offset]). Every segment but the
+         * last must be exactly [SEGMENT] bytes. Safe to call from several threads for different
+         * segments.
          */
-        fun writeSegment(index: Long, plain: ByteArray, size: Int) {
-            val expected = minOf(SEGMENT.toLong(), length - index * SEGMENT).toInt()
-            require(size == expected) { "Segment $index has $size bytes, expected $expected" }
+        fun writeSegment(index: Long, plain: ByteArray, size: Int, offset: Int = 0) {
+            require(size == segmentSize(index)) { "Segment $index has $size bytes, expected ${segmentSize(index)}" }
             val cipher = ciphers.get()!!
             cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(TAG_BYTES * 8, nonce(index)))
             cipher.updateAAD(header)
-            val sealed = cipher.doFinal(plain, 0, size)
+            val sealed = cipher.doFinal(plain, offset, size)
             val buffer = ByteBuffer.wrap(sealed)
             var at = offsetOf(index)
             while (buffer.hasRemaining()) at += channel.write(buffer, at)
         }
+
+        /** Plaintext bytes in segment [index]: [SEGMENT], or fewer for the last. */
+        fun segmentSize(index: Long): Int = minOf(SEGMENT.toLong(), length - index * SEGMENT).toInt()
+
+        /**
+         * Whether segment [index] has been written: its tag is on disk. A segment never written
+         * reads as zeros (or past the end), and a real tag is never all zeros.
+         */
+        fun hasSegment(index: Long): Boolean {
+            val tag = ByteBuffer.allocate(TAG_BYTES)
+            var at = offsetOf(index) + segmentSize(index)
+            while (tag.hasRemaining()) {
+                val n = channel.read(tag, at)
+                if (n < 0) return false
+                at += n
+            }
+            return tag.array().any { it != 0.toByte() }
+        }
+
+        /** Whether every segment has been written. Reads each segment's tag. */
+        fun isWhole(): Boolean = (0 until segmentCount(length)).all { hasSegment(it) }
 
         /** Makes everything written so far durable. */
         fun sync() = channel.force(false)
@@ -200,18 +226,21 @@ object SegmentedFile {
         override fun close() = raf.close()
     }
 
-    /** Encrypts a whole small file at once (index, thumbnails); see [readSmall]. */
-    fun writeSmall(file: File, key: ByteArray, data: ByteArray) {
+    /**
+     * Encrypts a whole small file at once (index, thumbnails); see [readSmall]. It replaces any
+     * earlier copy in one step. With [sync] false it isn't forced to disk before returning.
+     */
+    fun writeSmall(file: File, key: ByteArray, data: ByteArray, sync: Boolean = true) {
         val temp = File(file.parentFile, file.name + ".tmp")
         create(temp, key, data.size.toLong()).use { writer ->
             var index = 0L
             var at = 0
             while (at < data.size) {
                 val n = minOf(SEGMENT, data.size - at)
-                writer.writeSegment(index++, data.copyOfRange(at, at + n), n)
+                writer.writeSegment(index++, data, n, at)
                 at += n
             }
-            writer.sync()
+            if (sync) writer.sync()
         }
         if (!temp.renameTo(file)) throw IOException("Couldn't save ${file.name}")
     }

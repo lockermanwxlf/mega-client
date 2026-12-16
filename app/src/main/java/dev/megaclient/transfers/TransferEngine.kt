@@ -23,6 +23,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -114,7 +115,7 @@ class TransferEngine(
     /** Bytes of a file already on the device, if any are worth reusing. Does I/O. */
     private val localSource: (handle: Long, size: Long) -> LocalSource?,
     private val privateFiles: dev.megaclient.privatefiles.PrivateFiles,
-    private val privateDownloader: dev.megaclient.privatefiles.PrivateDownloader,
+    private val privateSink: dev.megaclient.privatefiles.PrivateSink,
     private val crypto: dev.megaclient.crypto.CacheCrypto,
 ) {
     private val store = BatchStore(File(context.filesDir, "transfers"), crypto)
@@ -186,7 +187,8 @@ class TransferEngine(
         val bytesPerSecond: Long,
     )
 
-    // Runs on the SDK thread. Must stay cheap: no SDK calls, no I/O, no allocation-heavy work.
+    // Runs on the SDK thread. Must stay cheap: no SDK calls, no allocation-heavy work, and no I/O
+    // but storing private downloads, which the SDK hands over here instead of writing them.
     private val listener = object : MegaTransferListenerInterface {
         override fun onTransferStart(api: MegaApiJava, transfer: MegaTransfer) = track(transfer)
 
@@ -194,13 +196,19 @@ class TransferEngine(
 
         override fun onTransferFinish(api: MegaApiJava, transfer: MegaTransfer, e: MegaError) {
             live.remove(transfer.tag)
+            val sinkId = privateIdOf(transfer)
+            val ok = if (sinkId != null) {
+                privateSink.finish(sinkId, e.errorCode == MegaError.API_OK)
+            } else {
+                e.errorCode == MegaError.API_OK
+            }
             val batch = batchOf(transfer) ?: return
             batch.lastEventAt = System.currentTimeMillis()
             batch.inFlight.updateAndGet { (it - 1).coerceAtLeast(0) }
-            if (e.errorCode == MegaError.API_OK) {
+            if (ok) {
                 batch.completed.incrementAndGet()
                 batch.completedBytes.addAndGet(transfer.totalBytes)
-                if (transfer.type == MegaTransfer.TYPE_DOWNLOAD) remember(transfer)
+                if (transfer.type == MegaTransfer.TYPE_DOWNLOAD && sinkId == null) remember(transfer)
             } else if (!batch.cancelled) {
                 batch.failed.incrementAndGet()
                 Log.w(TAG, "Transfer failed: ${transfer.fileName}: ${e.errorString} (${e.errorCode})")
@@ -211,7 +219,10 @@ class TransferEngine(
 
         override fun onTransferTemporaryError(api: MegaApiJava, transfer: MegaTransfer, e: MegaError) = Unit
 
-        override fun onTransferData(api: MegaApiJava, transfer: MegaTransfer, buffer: ByteArray) = true
+        override fun onTransferData(api: MegaApiJava, transfer: MegaTransfer, buffer: ByteArray): Boolean {
+            val id = privateIdOf(transfer) ?: return false
+            return privateSink.write(id, transfer.sinkPosition, buffer)
+        }
 
         override fun onFolderTransferUpdate(
             api: MegaApiJava,
@@ -246,7 +257,7 @@ class TransferEngine(
             batch.lastEventAt = System.currentTimeMillis()
             live[transfer.tag] = LiveTransfer(
                 batchId = batch.record.id,
-                name = transfer.fileName ?: "",
+                name = privateIdOf(transfer)?.let { privateFiles.byId(it)?.name } ?: transfer.fileName ?: "",
                 isUpload = transfer.type == MegaTransfer.TYPE_UPLOAD,
                 transferred = transfer.transferredBytes,
                 total = transfer.totalBytes,
@@ -360,6 +371,10 @@ class TransferEngine(
     }
 
     private suspend fun onSessionReady() {
+        // The SDK puts its saved transfers back in its queue only once the file tree is current,
+        // which comes after the session is ready. Counted before then, a batch looks empty and
+        // is finished while its transfers carry on.
+        withTimeoutOrNull(RESUME_WAIT_MS) { sdk.nodesCurrent.first { it } }
         paused = runCatching {
             sdk.read { areTransfersPaused(MegaTransfer.TYPE_DOWNLOAD) && areTransfersPaused(MegaTransfer.TYPE_UPLOAD) }
         }.getOrDefault(false)
@@ -702,7 +717,7 @@ class TransferEngine(
                 }
                 api.startUpload(entry.src, node, batch.token, options)
             } else if (entry.dst.startsWith(PRIVATE_TARGET)) {
-                privateJob(batch, entry, node)
+                startPrivate(batch, entry, node)
             } else {
                 val local = runCatching { localSource(node.handle, node.size) }.getOrNull()
                 if (local != null) {
@@ -741,10 +756,10 @@ class TransferEngine(
         for (entry in batch.local.values.toList()) {
             val node = sdk.read { getNodeByHandle(entry.src.toLong()) }
             if (entry.dst.startsWith(PRIVATE_TARGET)) {
+                batch.local.remove(entry.src)
                 if (node != null) {
-                    privateJob(batch, entry, node)
+                    startPrivate(batch, entry, node)
                 } else {
-                    batch.local.remove(entry.src)
                     batch.inFlight.updateAndGet { (it - 1).coerceAtLeast(0) }
                     batch.failed.incrementAndGet()
                 }
@@ -872,26 +887,45 @@ class TransferEngine(
     }
 
     /**
-     * Downloads into private storage, encrypted as it arrives (see PrivateDownloader). Bytes
-     * already on the device are used instead of fetched. The caller has counted it in flight.
+     * Downloads [node] into private storage, encrypted as it arrives (see PrivateSink): copied
+     * from the device if it's there, otherwise through the SDK's transfer queue like any other
+     * download. The caller has counted it in flight.
      */
-    private fun privateJob(batch: ActiveBatch, entry: PlanEntry, node: MegaNode) {
+    private fun startPrivate(batch: ActiveBatch, entry: PlanEntry, node: MegaNode) {
         val name = node.name ?: ""
-        val size = node.size
-        val handle = node.handle
-        val modified = node.modificationTime
-        appJob(batch, entry, name, size) { report ->
-            val stored = privateFiles.begin(handle, name, size, modified, entry.dst.removePrefix(PRIVATE_TARGET))
-            val source = runCatching { localSource(handle, size) }.getOrNull()
-            val ok = privateDownloader.download(stored, source, object : dev.megaclient.privatefiles.PrivateDownloader.Control {
-                override val cancelled get() = batch.cancelled
-                override val paused get() = this@TransferEngine.paused
-                override fun progress(doneBytes: Long) = report(doneBytes)
-            })
-            // A cancelled download leaves nothing behind.
-            if (!ok && batch.cancelled) privateFiles.delete(listOf(stored.id))
-            ok
+        val folder = privateFiles.sinkFolder()
+        if (folder == null) {
+            Log.w(TAG, "Private storage is locked; not downloading $name")
+            batch.inFlight.updateAndGet { (it - 1).coerceAtLeast(0) }
+            batch.failed.incrementAndGet()
+            dirty = true
+            return
         }
+        val stored = privateFiles.begin(node.handle, name, node.size, node.modificationTime, entry.dst.removePrefix(PRIVATE_TARGET))
+        val source = runCatching { localSource(node.handle, node.size) }.getOrNull()
+        if (source != null) {
+            appJob(batch, entry, name, node.size) { report ->
+                privateSink.copy(stored, source.open(), object : dev.megaclient.privatefiles.PrivateSink.Control {
+                    override val cancelled get() = batch.cancelled
+                    override val paused get() = this@TransferEngine.paused
+                    override fun progress(doneBytes: Long) = report(doneBytes)
+                })
+            }
+            return
+        }
+        // The SDK hands the bytes to privateSink (see the listener) instead of writing a file;
+        // the file is named by the entry, so they go to the right one even after a restart.
+        sdk.api.startDownload(
+            node, folder, stored.id, batch.appData, false, batch.token,
+            MegaTransfer.COLLISION_CHECK_ASSUMEDIFFERENT, MegaTransfer.COLLISION_RESOLUTION_OVERWRITE,
+        )
+    }
+
+    /** The private entry a download into private storage is for, or null for any other transfer. */
+    private fun privateIdOf(transfer: MegaTransfer): String? {
+        if (transfer.type != MegaTransfer.TYPE_DOWNLOAD) return null
+        val file = File(transfer.path ?: return null)
+        return file.name.takeIf { file.parentFile?.name == dev.megaclient.privatefiles.PrivateFiles.SINK_FOLDER }
     }
 
     /** [name], or "name (1).ext" and so on if a file by that name is already there. */
@@ -1021,6 +1055,7 @@ class TransferEngine(
         private const val MAX_HISTORY = 50
         private const val MAX_LIVE_SHOWN = 20
         private const val LOCAL_COPY_CONCURRENCY = 3
+        private const val RESUME_WAIT_MS = 60_000L
         private const val COPY_BUFFER = 256 * 1024
         private const val LIVE_UPDATE_MS = 250L
         private const val PAUSE_POLL_MS = 500L

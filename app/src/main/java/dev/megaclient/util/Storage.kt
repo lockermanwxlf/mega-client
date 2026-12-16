@@ -67,9 +67,9 @@ object Storage {
             val mime = android.webkit.MimeTypeMap.getSingleton()
                 .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
             val target = DocumentsContract.createDocument(context.contentResolver, parent, mime, name)
-                ?: return@runCatching false
+                ?: throw java.io.IOException("Couldn't create $name")
             context.contentResolver.openOutputStream(target)!!.use { out -> source.copyTo(out, 256 * 1024) }
             true
         }
-    }.getOrDefault(false)
+    }.onFailure { android.util.Log.w("Storage", "Saving $name failed", it) }.getOrDefault(false)
 }

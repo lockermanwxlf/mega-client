@@ -147,6 +147,17 @@ class Settings(context: Context) {
         _folderDownload.value = choice
     }
 
+    private val _loopVideo = MutableStateFlow(prefs.getBoolean(KEY_LOOP_VIDEO, false))
+
+    /** Whether the player repeats the current video instead of moving on; kept between videos. */
+    val loopVideo: StateFlow<Boolean> = _loopVideo.asStateFlow()
+
+    fun setLoopVideo(loop: Boolean) {
+        if (loop == _loopVideo.value) return
+        prefs.edit().putBoolean(KEY_LOOP_VIDEO, loop).apply()
+        _loopVideo.value = loop
+    }
+
     private val _videoCacheLimit = MutableStateFlow(prefs.getLong(KEY_VIDEO_CACHE_LIMIT, DEFAULT_VIDEO_CACHE))
 
     /** Most bytes of streamed video and audio kept on the device. */
@@ -204,6 +215,7 @@ class Settings(context: Context) {
         const val KEY_PHOTO_CACHE_LIMIT = "photo_cache_limit"
         const val KEY_RECENTS_TABS = "recents_tabs"
         const val KEY_FOLDER_DOWNLOAD = "folder_download"
+        const val KEY_LOOP_VIDEO = "loop_video"
         const val KEY_SORT_FIELD = "sort_field"
         const val KEY_SORT_DESCENDING = "sort_descending"
         const val KEY_INCLUDE_PREVIEWS = "update_include_previews"

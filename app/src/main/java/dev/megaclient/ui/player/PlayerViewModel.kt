@@ -50,7 +50,13 @@ class PlayerViewModel(
         .setMediaSourceFactory(DefaultMediaSourceFactory(graph.videoCache.dataSourceFactory(app, graph.sdk, graph::downloadedCopy)))
         .build()
         .apply {
+            // The loop button's state carries over from the last video played.
+            repeatMode = if (graph.settings.loopVideo.value) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             addListener(object : Player.Listener {
+                override fun onRepeatModeChanged(repeatMode: Int) {
+                    graph.settings.setLoopVideo(repeatMode == Player.REPEAT_MODE_ONE)
+                }
+
                 override fun onPlayerError(error: PlaybackException) {
                     Log.w(TAG, "Playback failed", error)
                     val cause = generateSequence(error.cause) { it.cause }.lastOrNull()?.message

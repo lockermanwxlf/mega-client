@@ -38,6 +38,7 @@ class AppGraph(app: Application) {
     val session = SessionManager(app, sdk, snapshots, scope)
     val thumbnails = NodeAttributeLoader(sdk, scope, File(app.cacheDir, "thumbnails"), NodeAttributeLoader.Kind.THUMBNAIL, concurrency = 6)
     val settings = Settings(app)
+    val lock = dev.megaclient.session.AppLock(session, settings)
     val network = NetworkMonitor(app)
 
     /** The photo and preview settings for the connection in use now. */

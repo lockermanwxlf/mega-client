@@ -3,6 +3,8 @@ agp = "8.12.0"
 kotlin = "2.2.10"
 composeBom = "2025.08.00"
 activityCompose = "1.11.0"
+biometric = "1.1.0"
+fragment = "1.8.8"
 lifecycle = "2.9.2"
 navigation = "2.9.3"
 coroutines = "1.10.2"
@@ -21,6 +23,8 @@ compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
 compose-material3 = { module = "androidx.compose.material3:material3" }
 compose-material3-navigation-suite = { module = "androidx.compose.material3:material3-adaptive-navigation-suite" }
 compose-material-icons-extended = { module = "androidx.compose.material:material-icons-extended" }
+biometric = { module = "androidx.biometric:biometric", version.ref = "biometric" }
+fragment-ktx = { module = "androidx.fragment:fragment-ktx", version.ref = "fragment" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
 lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
 lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }

@@ -43,8 +43,16 @@ class SessionManager(
 ) {
     private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
 
+    /** Where the session is kept, encrypted. */
+    val vault = SessionVault(prefs)
+
+    /** The session once read or unlocked; only ever in memory. */
+    @Volatile
+    var current: String? = null
+        private set
+
     private val _state = MutableStateFlow<SessionState>(
-        if (storedSession != null) SessionState.Connecting("Signing in", null) else SessionState.SignedOut,
+        if (vault.hasSession) SessionState.Connecting("Signing in", null) else SessionState.SignedOut,
     )
     val state: StateFlow<SessionState> = _state.asStateFlow()
 
@@ -55,18 +63,29 @@ class SessionManager(
 
     private var connectJob: Job? = null
 
-    val hasSession: Boolean get() = storedSession != null
-
-    private val storedSession: String?
-        get() = prefs.getString(KEY_SESSION, null)
+    val hasSession: Boolean get() = vault.hasSession
 
     suspend fun awaitReady() {
         state.first { it == SessionState.Ready }
     }
 
-    /** Resumes a saved session in the background. Safe to call repeatedly. */
+    /**
+     * Resumes a saved session in the background. Safe to call repeatedly. With the lock on this
+     * waits for [unlocked].
+     */
     fun resume() {
-        val session = storedSession ?: return
+        if (current == null && !vault.needsUnlock) {
+            current = try {
+                vault.readPlain()
+            } catch (e: Exception) {
+                // The key is gone (the app's Keystore entries were reset): the session can't be read.
+                Log.w(TAG, "Saved session can't be read", e)
+                clearLocalState()
+                _state.value = SessionState.SignedOut
+                null
+            }
+        }
+        val session = current ?: return
         if (connectJob?.isActive == true || _state.value == SessionState.Ready) return
         connectJob = scope.launch {
             _state.value = SessionState.Connecting("Signing in", null)
@@ -87,6 +106,19 @@ class SessionManager(
                 }
             }
         }
+    }
+
+    /** The session read after the lock screen; signs in with it if not already. */
+    fun unlocked(session: String) {
+        current = session
+        resume()
+    }
+
+    /** Drops the saved session without contacting the server, and shows sign-in. */
+    fun forgetSaved() {
+        connectJob?.cancel()
+        clearLocalState()
+        _state.value = SessionState.SignedOut
     }
 
     fun retry() {
@@ -111,8 +143,9 @@ class SessionManager(
             }
         }
 
-        val session = sdk.read { dumpSession() }
-        prefs.edit().putString(KEY_SESSION, session).apply()
+        val session = sdk.read { dumpSession() } ?: return LoginResult.Error("Login failed.")
+        current = session
+        vault.write(session)
 
         connectJob = scope.launch {
             try {
@@ -134,7 +167,9 @@ class SessionManager(
         } else {
             sdk.request(start = { createEphemeralAccountPlusPlus("mega-client", "dev", it) }) { it.sessionKey }
         }
-        prefs.edit().putString(KEY_SESSION, session).putBoolean(KEY_EPHEMERAL, true).apply()
+        current = session
+        vault.write(session)
+        prefs.edit().putBoolean(KEY_EPHEMERAL, true).apply()
         loadNodes()
         return session
     }
@@ -167,7 +202,9 @@ class SessionManager(
     }
 
     private fun clearLocalState() {
-        prefs.edit().remove(KEY_SESSION).remove(KEY_EPHEMERAL).apply()
+        vault.clear()
+        current = null
+        prefs.edit().remove(KEY_EPHEMERAL).apply()
         snapshots.clear()
         snapshots.rootHandle = null
         _rootHandle.value = null
@@ -176,7 +213,6 @@ class SessionManager(
 
     private companion object {
         const val TAG = "SessionManager"
-        const val KEY_SESSION = "session"
         const val KEY_EPHEMERAL = "ephemeral"
     }
 }

@@ -3,7 +3,7 @@ package dev.megaclient
 import android.Manifest
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,6 +12,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
@@ -59,13 +64,40 @@ import dev.megaclient.ui.drive.DriveViewModel
 import dev.megaclient.ui.file.FileScreen
 import dev.megaclient.ui.image.ImageScreen
 import dev.megaclient.ui.login.LoginScreen
+import dev.megaclient.ui.lock.LockScreen
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import dev.megaclient.ui.player.PlayerScreen
 import dev.megaclient.ui.player.PlayerViewModel
 import dev.megaclient.ui.settings.SettingsScreen
 import dev.megaclient.ui.transfers.TransfersScreen
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity() {
+// A FragmentActivity because the system unlock prompt is shown through a fragment.
+class MainActivity : FragmentActivity() {
+    private val graph get() = (application as MegaClientApp).graph
+
+    override fun onStart() {
+        super.onStart()
+        graph.lock.onReturn()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideFromRecentsIfLocked()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) graph.lock.onLeave()
+    }
+
+    /** With the app lock on, the recent apps screen shows a blank card instead of your files. */
+    fun hideFromRecentsIfLocked() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(!graph.session.vault.lockEnabled)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -78,8 +110,20 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             AppTheme {
-                AppNavigation(graph)
-                UpdateDialog(graph.updater)
+                val locked by graph.lock.locked.collectAsStateWithLifecycle()
+                // Nothing of the account (not even cached lists) is drawn before the first unlock.
+                var opened by rememberSaveable { mutableStateOf(!locked) }
+                LaunchedEffect(locked) { if (!locked) opened = true }
+                if (opened) {
+                    Box(if (locked) Modifier.clearAndSetSemantics { } else Modifier) {
+                        AppNavigation(graph)
+                    }
+                }
+                if (locked) {
+                    LockScreen(graph.lock, graph.session.vault)
+                } else {
+                    UpdateDialog(graph.updater)
+                }
             }
         }
     }

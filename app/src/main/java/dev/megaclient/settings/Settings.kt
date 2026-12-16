@@ -147,6 +147,16 @@ class Settings(context: Context) {
         _folderDownload.value = choice
     }
 
+    private val _lockAfter = MutableStateFlow(prefs.getLong(KEY_LOCK_AFTER, 0L))
+
+    /** With the app lock on: how long the app can be out of view before it locks again, in ms. */
+    val lockAfter: StateFlow<Long> = _lockAfter.asStateFlow()
+
+    fun setLockAfter(ms: Long) {
+        prefs.edit().putLong(KEY_LOCK_AFTER, ms).apply()
+        _lockAfter.value = ms
+    }
+
     private val _loopVideo = MutableStateFlow(prefs.getBoolean(KEY_LOOP_VIDEO, false))
 
     /** Whether the player repeats the current video instead of moving on; kept between videos. */
@@ -216,6 +226,7 @@ class Settings(context: Context) {
         const val KEY_RECENTS_TABS = "recents_tabs"
         const val KEY_FOLDER_DOWNLOAD = "folder_download"
         const val KEY_LOOP_VIDEO = "loop_video"
+        const val KEY_LOCK_AFTER = "lock_after"
         const val KEY_SORT_FIELD = "sort_field"
         const val KEY_SORT_DESCENDING = "sort_descending"
         const val KEY_INCLUDE_PREVIEWS = "update_include_previews"

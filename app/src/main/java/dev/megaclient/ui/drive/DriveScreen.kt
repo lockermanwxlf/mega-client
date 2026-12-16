@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Description
@@ -127,24 +126,24 @@ fun DriveScreen(
     val selecting = selected.isNotEmpty()
     BackHandler(enabled = selecting) { selected = emptySet() }
     // The rows waiting on the folder download dialog.
-    var askFolders by remember { mutableStateOf<Pair<List<NodeRow>, Boolean>?>(null) }
+    var askFolders by remember { mutableStateOf<List<NodeRow>?>(null) }
 
     fun toggle(row: NodeRow) {
         selected = if (row.handle in selected) selected - row.handle else selected + row.handle
     }
 
-    fun downloadSelected(toPrivate: Boolean) {
+    fun downloadSelected() {
         val rows = state.rows.filter { it.handle in selected }
         if (rows.isEmpty()) return
         if (rows.any { it.isFolder }) {
-            askFolders = rows to toPrivate
+            askFolders = rows
         } else {
-            download(rows.map { it.handle }, titleFor(rows), null, toPrivate)
+            download(rows.map { it.handle }, titleFor(rows), null)
             selected = emptySet()
         }
     }
 
-    askFolders?.let { (rows, toPrivate) ->
+    askFolders?.let { rows ->
         FolderDownloadDialog(
             title = titleFor(rows),
             settings = graph.settings,
@@ -152,7 +151,7 @@ fun DriveScreen(
             onDownload = { since ->
                 askFolders = null
                 selected = emptySet()
-                download(rows.map { it.handle }, titleFor(rows), since, toPrivate)
+                download(rows.map { it.handle }, titleFor(rows), since)
             },
         )
     }
@@ -169,11 +168,8 @@ fun DriveScreen(
                         IconButton(onClick = { selected = state.rows.mapTo(HashSet()) { it.handle } }) {
                             Icon(Icons.Default.SelectAll, "Select all")
                         }
-                        IconButton(onClick = { downloadSelected(toPrivate = true) }) {
-                            Icon(Icons.Default.DownloadForOffline, "Save to private storage")
-                        }
-                        IconButton(onClick = { downloadSelected(toPrivate = false) }) {
-                            Icon(Icons.Default.Download, "Download to phone")
+                        IconButton(onClick = ::downloadSelected) {
+                            Icon(Icons.Default.Download, "Download")
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(

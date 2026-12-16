@@ -128,7 +128,14 @@ fun ImageScreen(
     LaunchedEffect(showInfo, current.handle) {
         if (!showInfo) return@LaunchedEffect
         details = null
-        details = loadMediaDetails(graph, current.handle, local = graph.originals.cached(current.handle))
+        val original = graph.originals.cached(current.handle)
+        val stored = current.privateId?.let(graph.privateFiles::byId) ?: graph.privateFiles.findByHandle(current.handle)
+        val local: (() -> java.io.InputStream)? = when {
+            stored != null -> ({ graph.privateFiles.reader(stored).stream() })
+            original != null -> ({ graph.cacheCrypto.open(original) })
+            else -> null
+        }
+        details = loadMediaDetails(graph, current.handle, local = local)
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {

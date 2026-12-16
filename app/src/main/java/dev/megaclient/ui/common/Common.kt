@@ -50,7 +50,9 @@ fun rememberBatchDownloader(graph: AppGraph): (handles: List<Long>, title: Strin
         if (cached != null && modifiedSince == null) {
             // Already on the device (viewed at full quality): copy it, no transfer quota used.
             graph.scope.launch {
-                val saved = Storage.saveCopy(context, folder, cached, title)
+                val saved = runCatching { graph.cacheCrypto.open(cached) }
+                    .map { Storage.saveStream(context, folder, it, title) }
+                    .getOrDefault(false)
                 withContext(Dispatchers.Main) {
                     val message = if (saved) "Saved to ${Storage.folderLabel(folder)}" else "Couldn't save $title"
                     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()

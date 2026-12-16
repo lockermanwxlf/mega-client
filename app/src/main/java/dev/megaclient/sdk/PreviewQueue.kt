@@ -30,7 +30,7 @@ class PreviewQueue(
     private val inFlight = HashSet<Long>()
     // Nodes without a preview, or whose fetch failed; not retried until the network changes.
     private val failed = HashSet<Long>()
-    private val waiters = HashMap<Long, MutableList<CompletableDeferred<File?>>>()
+    private val waiters = HashMap<Long, MutableList<CompletableDeferred<dev.megaclient.crypto.SealedFile?>>>()
     private val poke = Channel<Unit>(Channel.CONFLATED)
 
     // Token bucket: when the next fetch may start. Each fetch pushes it back by its size divided
@@ -49,7 +49,7 @@ class PreviewQueue(
         repeat(WORKERS) { scope.launch { work() } }
     }
 
-    fun cached(handle: Long): File? = previews.cached(handle)
+    fun cached(handle: Long): dev.megaclient.crypto.SealedFile? = previews.cached(handle)
 
     /** Replaces what [owner] wants fetched. */
     fun want(owner: Any, priority: Int, handles: List<Long>) {
@@ -65,10 +65,10 @@ class PreviewQueue(
      * The preview of [handle], fetched ahead of anything wanted at a lower priority. Suspends
      * while previews are turned off; null if the node has none or the fetch failed.
      */
-    suspend fun get(handle: Long, priority: Int = NOW): File? {
+    suspend fun get(handle: Long, priority: Int = NOW): dev.megaclient.crypto.SealedFile? {
         previews.cached(handle)?.let { return it }
         val owner = Any()
-        val waiter = CompletableDeferred<File?>()
+        val waiter = CompletableDeferred<dev.megaclient.crypto.SealedFile?>()
         synchronized(lock) {
             if (handle in failed) return null
             waiters.getOrPut(handle) { mutableListOf() } += waiter
@@ -105,7 +105,7 @@ class PreviewQueue(
                 awaitReady()
                 pace(current.previewSpeedLimit)
                 val file = runCatching { previews.get(next) }.getOrNull()
-                if (current.previewSpeedLimit > 0 && file != null) charge(file.length(), current.previewSpeedLimit)
+                if (current.previewSpeedLimit > 0 && file != null) charge(file.file.length(), current.previewSpeedLimit)
                 val done = synchronized(lock) {
                     if (file == null) failed += next
                     waiters.remove(next).orEmpty()

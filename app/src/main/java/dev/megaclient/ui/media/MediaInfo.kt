@@ -61,7 +61,7 @@ data class MediaDetails(
 suspend fun loadMediaDetails(
     graph: AppGraph,
     handle: Long,
-    local: File? = null,
+    local: (() -> java.io.InputStream)? = null,
     playerSize: Pair<Int, Int>? = null,
     playerDurationMs: Long? = null,
 ): MediaDetails? {
@@ -97,12 +97,12 @@ suspend fun loadMediaDetails(
     return details
 }
 
-private fun withPhotoDetails(details: MediaDetails, file: File): MediaDetails {
+private fun withPhotoDetails(details: MediaDetails, open: () -> java.io.InputStream): MediaDetails {
     var result = details
-    val exif = runCatching { ExifInterface(file.absolutePath) }.getOrNull()
+    val exif = runCatching { open().use { ExifInterface(it) } }.getOrNull()
     if (result.width == null) {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        runCatching { open().use { BitmapFactory.decodeStream(it, null, bounds) } }
         if (bounds.outWidth > 0) {
             // A portrait photo is often stored sideways with an orientation tag.
             val sideways = when (exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, 0)) {

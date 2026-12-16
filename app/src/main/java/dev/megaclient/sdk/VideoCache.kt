@@ -5,7 +5,13 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.AesCipherDataSink
+import androidx.media3.datasource.AesCipherDataSource
+import androidx.media3.datasource.AesFlushingCipher
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.cache.CacheDataSink
+import dev.megaclient.crypto.CacheCrypto
+import javax.crypto.Cipher
 import androidx.media3.datasource.DataSourceInputStream
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
@@ -29,11 +35,23 @@ import java.util.TreeSet
  * quota. What the player loaded ahead but didn't get to is kept too, since it was paid for.
  * Least recently played parts are dropped once the cache passes its limit, which can be changed
  * while the app runs.
+ *
+ * Everything in it is encrypted (AES-CTR, Media3's own cipher, keyed from [crypto]); while the
+ * key isn't known, playback streams without the cache.
  */
 @OptIn(UnstableApi::class)
-class VideoCache(context: Context, dir: File, maxBytes: Long) {
+class VideoCache(context: Context, dir: File, maxBytes: Long, private val crypto: CacheCrypto) {
     private val evictor = AdjustableLruEvictor(maxBytes)
-    private val cache = SimpleCache(dir, evictor, StandaloneDatabaseProvider(context))
+    private val cache = run {
+        val database = StandaloneDatabaseProvider(context)
+        // A cache from before it was encrypted: remove it, it can't be read any more.
+        val marker = File(dir.parentFile, "video.encrypted")
+        if (!marker.exists()) {
+            runCatching { SimpleCache.delete(dir, database) }
+            marker.createNewFile()
+        }
+        SimpleCache(dir, evictor, database)
+    }
 
     /** Writes bytes the player fetched but didn't read; one at a time, off the player's threads. */
     private val spillWriter = Executors.newSingleThreadExecutor { Thread(it, "VideoCacheSpill") }
@@ -48,9 +66,16 @@ class VideoCache(context: Context, dir: File, maxBytes: Long) {
         privateFiles: dev.megaclient.privatefiles.PrivateFiles,
         downloaded: (handle: Long) -> Uri?,
     ): DataSource.Factory {
-        val streamed = CacheDataSource.Factory()
+        val key = crypto.key()
+        val streamed = if (key == null) MegaStreamDataSource.Factory(sdk, null) else CacheDataSource.Factory()
             .setCache(cache)
-            .setUpstreamDataSourceFactory(MegaStreamDataSource.Factory(sdk) { uri, segments -> keep(uri, segments) })
+            .setUpstreamDataSourceFactory(MegaStreamDataSource.Factory(sdk) { uri, segments -> keep(key, uri, segments) })
+            .setCacheReadDataSourceFactory { AesCipherDataSource(key, FileDataSource()) }
+            // The scratch buffer keeps the player's own bytes unencrypted (without it they'd be
+            // encrypted in place).
+            .setCacheWriteDataSinkFactory {
+                AesCipherDataSink(key, CacheDataSink(cache, CacheDataSink.DEFAULT_FRAGMENT_SIZE), ByteArray(SCRATCH))
+            }
             // A broken cache shouldn't stop playback: fall back to streaming.
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         // content:// and file:// go to the platform; anything else (mega://) to [streamed].
@@ -72,10 +97,11 @@ class VideoCache(context: Context, dir: File, maxBytes: Long) {
      * where it doesn't, so only the missing parts use transfer quota. Doesn't add to the cache.
      */
     fun openFull(sdk: SdkGateway, handle: Long): InputStream {
+        val key = crypto.key() ?: throw java.io.IOException("The cache is locked")
         val source = CacheDataSource(
             cache,
             MegaStreamDataSource(sdk, null),
-            FileDataSource(),
+            AesCipherDataSource(key, FileDataSource()),
             null,
             CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR,
             null,
@@ -87,17 +113,17 @@ class VideoCache(context: Context, dir: File, maxBytes: Long) {
      * Stores bytes that were fetched ahead of playback but not played, so they aren't fetched,
      * and paid for in transfer quota, again. Parts already cached are skipped.
      */
-    private fun keep(uri: Uri, segments: List<Pair<Long, ByteArray>>) {
+    private fun keep(secret: ByteArray, uri: Uri, segments: List<Pair<Long, ByteArray>>) {
         // Same key CacheDataSource uses: the URI, as no custom key is set.
         val key = uri.toString()
         spillWriter.execute {
             for ((position, bytes) in segments) {
-                runCatching { write(key, position, bytes) }.onFailure { Log.w(TAG, "Couldn't keep streamed bytes", it) }
+                runCatching { write(secret, key, position, bytes) }.onFailure { Log.w(TAG, "Couldn't keep streamed bytes", it) }
             }
         }
     }
 
-    private fun write(key: String, position: Long, bytes: ByteArray) {
+    private fun write(secret: ByteArray, key: String, position: Long, bytes: ByteArray) {
         var offset = 0
         var waits = 0
         while (offset < bytes.size) {
@@ -117,7 +143,11 @@ class VideoCache(context: Context, dir: File, maxBytes: Long) {
             try {
                 val length = if (span.isOpenEnded) remaining else minOf(span.length, remaining)
                 val file = cache.startFile(key, at, length)
-                file.outputStream().use { it.write(bytes, offset, length.toInt()) }
+                // Encrypted as AesCipherDataSink would: the cipher's position is the byte's
+                // position in the file, its nonce made from the cache key.
+                val sealed = ByteArray(length.toInt())
+                AesFlushingCipher(Cipher.ENCRYPT_MODE, secret, key, at).update(bytes, offset, length.toInt(), sealed, 0)
+                file.outputStream().use { it.write(sealed) }
                 cache.commitFile(file, length)
                 offset += length.toInt()
             } finally {
@@ -139,6 +169,7 @@ class VideoCache(context: Context, dir: File, maxBytes: Long) {
         const val TAG = "VideoCache"
         const val MAX_WAITS = 40
         const val WAIT_MS = 50L
+        const val SCRATCH = 64 * 1024
     }
 }
 

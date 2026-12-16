@@ -1,5 +1,7 @@
 package dev.megaclient.sdk
 
+import dev.megaclient.crypto.CacheCrypto
+import dev.megaclient.crypto.SealedFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -11,13 +13,15 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Fetches thumbnails or previews (small images stored as node attributes, not transfers) into a
- * disk cache. Requests for the same node are shared, and only a few run at once so scrolling a
+ * disk cache, encrypted with [crypto]. (The SDK writes each one unencrypted; it's encrypted and
+ * that copy deleted as soon as it arrives.) Requests for the same node are shared, and only a few run at once so scrolling a
  * huge folder cannot flood the SDK's request queue.
  */
 class NodeAttributeLoader(
     private val sdk: SdkGateway,
     private val scope: CoroutineScope,
     private val dir: File,
+    private val crypto: CacheCrypto,
     private val kind: Kind,
     concurrency: Int,
     /** Oldest files are deleted past this many bytes; 0 keeps everything. */
@@ -26,19 +30,23 @@ class NodeAttributeLoader(
     enum class Kind { THUMBNAIL, PREVIEW }
 
     private val permits = Semaphore(concurrency)
-    private val inFlight = ConcurrentHashMap<Long, Deferred<File?>>()
+    private val inFlight = ConcurrentHashMap<Long, Deferred<SealedFile?>>()
 
     init {
         dir.mkdirs()
+        // Unencrypted ones from before, and any the SDK left mid-write.
+        dir.listFiles { f -> !f.name.endsWith(".mcs") }?.forEach { it.delete() }
     }
 
-    fun cached(handle: Long): File? = fileFor(handle).takeIf { it.length() > 0 }
+    /** Null while the cache can't be read (locked or signed out), as if it weren't cached. */
+    fun cached(handle: Long): SealedFile? =
+        fileFor(handle).takeIf { it.length() > 0 && crypto.key() != null }?.let(::SealedFile)
 
     /**
      * The fetch runs in the loader's own scope, so a caller that scrolls away (and is cancelled)
      * does not cancel it for other callers waiting on the same node.
      */
-    suspend fun get(handle: Long): File? {
+    suspend fun get(handle: Long): SealedFile? {
         cached(handle)?.let { return it }
         val fresh = scope.async(start = CoroutineStart.LAZY) { runCatching { fetch(handle) }.getOrNull() }
         val shared = inFlight.putIfAbsent(handle, fresh)
@@ -51,7 +59,7 @@ class NodeAttributeLoader(
         return fresh.await()
     }
 
-    private suspend fun fetch(handle: Long): File? = permits.withPermit {
+    private suspend fun fetch(handle: Long): SealedFile? = permits.withPermit {
         cached(handle)?.let { return it }
         val node = sdk.read { getNodeByHandle(handle) } ?: return null
         val available = if (kind == Kind.THUMBNAIL) node.hasThumbnail() else node.hasPreview()
@@ -62,18 +70,18 @@ class NodeAttributeLoader(
             if (kind == Kind.THUMBNAIL) getThumbnail(node, partial.absolutePath, it)
             else getPreview(node, partial.absolutePath, it)
         }
-        if (!partial.renameTo(target)) return null
+        if (!crypto.seal(partial, target)) return null
         if (maxBytes > 0 && ++sinceRetrim >= TRIM_EVERY) {
             sinceRetrim = 0
             trim()
         }
-        target
+        SealedFile(target)
     }
 
     @Volatile private var sinceRetrim = 0
 
     private fun trim() {
-        val files = dir.listFiles()?.filter { it.name.endsWith(".jpg") } ?: return
+        val files = dir.listFiles()?.filter { it.name.endsWith(".mcs") } ?: return
         var total = files.sumOf { it.length() }
         for (file in files.sortedBy { it.lastModified() }) {
             if (total <= maxBytes) break
@@ -82,7 +90,7 @@ class NodeAttributeLoader(
         }
     }
 
-    private fun fileFor(handle: Long) = File(dir, "$handle.jpg")
+    private fun fileFor(handle: Long) = File(dir, "$handle.mcs")
 
     /** Bytes stored now. */
     fun size(): Long = dir.listFiles()?.sumOf { it.length() } ?: 0L

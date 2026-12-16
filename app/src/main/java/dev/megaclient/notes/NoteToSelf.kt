@@ -88,6 +88,8 @@ class NoteToSelf(
     private val session: SessionManager,
     private val transfers: TransferEngine,
     private val scope: CoroutineScope,
+    /** Cached note text and the list are encrypted with this. */
+    private val crypto: dev.megaclient.crypto.CacheCrypto,
 ) {
     private val _state = MutableStateFlow(NotesState())
     val state: StateFlow<NotesState> = _state.asStateFlow()
@@ -95,13 +97,16 @@ class NoteToSelf(
     private val dir = File(context.filesDir, "notes").apply { mkdirs() }
     private val textDir = File(dir, "text").apply { mkdirs() }
     private val outbox = File(context.cacheDir, "notes-outbox").apply { mkdirs() }
-    private val snapshotFile = File(dir, "list.json")
+    private val snapshotFile = File(dir, "list.mcs")
     private val json = Json { ignoreUnknownKeys = true }
     private val folderLock = Mutex()
     private val textLoads = ConcurrentHashMap<Long, Mutex>()
     private var loadJob: Job? = null
 
     init {
+        // Saved before they were encrypted.
+        File(dir, "list.json").delete()
+        textDir.listFiles { f -> !f.name.endsWith(".mcs") }?.forEach { it.delete() }
         scope.launch { loadSnapshot() }
         // Every time the session becomes ready (startup, or signing in again), load the folder.
         scope.launch {
@@ -177,15 +182,17 @@ class NoteToSelf(
         if (node == null || rubbish == null) return
         sdk.call { moveNode(node, rubbish, it) }
         _state.update { s -> s.copy(notes = s.notes.filterNot { it.handle == handle }) }
-        File(textDir, "$handle.txt").delete()
+        textFile(handle).delete()
     }
+
+    private fun textFile(handle: Long) = File(textDir, "$handle.mcs")
 
     /** The text of a text note: from the device cache, or downloaded once. */
     suspend fun text(handle: Long): String? {
-        val cached = File(textDir, "$handle.txt")
-        if (cached.exists()) return cached.readText()
+        val cached = textFile(handle)
+        crypto.readText(cached)?.let { return it }
         return textLoads.getOrPut(handle) { Mutex() }.withLock {
-            if (cached.exists()) return@withLock cached.readText()
+            crypto.readText(cached)?.let { return@withLock it }
             runCatching {
                 val node = sdk.read { getNodeByHandle(handle) } ?: return@withLock null
                 val temp = File(textDir, "$handle.download").apply { delete() }
@@ -197,13 +204,16 @@ class NoteToSelf(
                         it,
                     )
                 }
-                temp.renameTo(cached)
-                cached.readText()
+                // The SDK writes it unencrypted; keep only the encrypted copy.
+                val text = temp.readText()
+                temp.delete()
+                crypto.writeText(cached, text)
+                text
             }.onFailure { Log.w(TAG, "Couldn't load note $handle", it) }.getOrNull()
         }
     }
 
-    fun cachedText(handle: Long): String? = File(textDir, "$handle.txt").takeIf { it.exists() }?.readText()
+    fun cachedText(handle: Long): String? = crypto.readText(textFile(handle))
 
     fun loadMore() {
         val current = _state.value
@@ -247,7 +257,7 @@ class NoteToSelf(
                 startUpload(file.absolutePath, folder, null, options, it)
             }
             // We know the text already: cache it so it never needs downloading.
-            File(textDir, "$handle.txt").writeText(text)
+            crypto.writeText(textFile(handle), text)
             discard(pending.id)
             reload(keepCount = true)
         } catch (e: Exception) {
@@ -316,14 +326,14 @@ class NoteToSelf(
 
     private suspend fun loadSnapshot() = withContext(Dispatchers.IO) {
         if (!snapshotFile.exists()) return@withContext
-        val notes = runCatching { json.decodeFromString<List<Note>>(snapshotFile.readText()) }.getOrNull() ?: return@withContext
+        crypto.awaitKey()
+        val text = crypto.readText(snapshotFile) ?: return@withContext
+        val notes = runCatching { json.decodeFromString<List<Note>>(text) }.getOrNull() ?: return@withContext
         _state.update { if (it.notes.isEmpty() && !it.loading) it.copy(notes = notes, fromCache = true) else it }
     }
 
     private suspend fun saveSnapshot(notes: List<Note>) = withContext(Dispatchers.IO) {
-        val tmp = File(dir, "list.json.tmp")
-        tmp.writeText(json.encodeToString(notes.take(SNAPSHOT_SIZE)))
-        tmp.renameTo(snapshotFile)
+        crypto.writeText(snapshotFile, json.encodeToString(notes.take(SNAPSHOT_SIZE)))
     }
 
     private fun now() = System.currentTimeMillis() / 1000

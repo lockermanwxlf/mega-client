@@ -141,7 +141,8 @@ fun FileScreen(
         body = when {
             size == 0L -> Body.Text(listOf("This file is empty."), truncated = false)
             // Already on the device: reading it costs nothing.
-            cached != null && type != FileType.Binary -> readText(cached) ?: Body.Icon(canShowText = false)
+            cached != null && type != FileType.Binary ->
+                runCatching { readText(graph.cacheCrypto.open(cached), size) }.getOrNull() ?: Body.Icon(canShowText = false)
             stored != null && type != FileType.Binary ->
                 readText(graph.privateFiles.reader(stored).stream(), size) ?: Body.Icon(canShowText = false)
             type == FileType.Text && (size <= AUTO_TEXT_BYTES || textRequested) -> load(graph, handle) { progress = it }
@@ -287,15 +288,12 @@ private fun TypeCard(
 /** Downloads the file into the originals cache and reads it as text. */
 private suspend fun load(graph: AppGraph, handle: Long, onProgress: (Float) -> Unit): Body = try {
     val file = graph.originals.get(handle, onProgress)
-    readText(file) ?: Body.Icon(canShowText = false)
+    readText(graph.cacheCrypto.open(file), graph.cacheCrypto.length(file)) ?: Body.Icon(canShowText = false)
 } catch (e: CancellationException) {
     throw e
 } catch (e: Exception) {
     Body.Failed("Couldn't load the file: ${e.message ?: e.javaClass.simpleName}")
 }
-
-/** The file's text, or null if it doesn't look like text. */
-private suspend fun readText(file: File): Body.Text? = readText(file.inputStream(), file.length())
 
 /** The text of [input] ([length] bytes), or null if it doesn't look like text. Closes [input]. */
 private suspend fun readText(input: java.io.InputStream, length: Long): Body.Text? = withContext(Dispatchers.IO) {

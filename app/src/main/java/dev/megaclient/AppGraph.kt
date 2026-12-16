@@ -34,9 +34,11 @@ import java.io.File
 class AppGraph(app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val sdk = SdkGateway(app, scope)
-    val snapshots = SnapshotCache(File(app.filesDir, "snapshots"))
-    val session = SessionManager(app, sdk, snapshots, scope)
-    val thumbnails = NodeAttributeLoader(sdk, scope, File(app.cacheDir, "thumbnails"), NodeAttributeLoader.Kind.THUMBNAIL, concurrency = 6)
+    // Reads the key from [session] when used, which is always after it's built.
+    val cacheCrypto = dev.megaclient.crypto.CacheCrypto { session.storageKey }
+    val snapshots = SnapshotCache(File(app.filesDir, "snapshots"), cacheCrypto)
+    val session: SessionManager = SessionManager(app, sdk, snapshots, scope)
+    val thumbnails = NodeAttributeLoader(sdk, scope, File(app.cacheDir, "thumbnails"), cacheCrypto, NodeAttributeLoader.Kind.THUMBNAIL, concurrency = 6)
     val settings = Settings(app)
     val lock = dev.megaclient.session.AppLock(session, settings)
     val network = NetworkMonitor(app)
@@ -50,7 +52,7 @@ class AppGraph(app: Application) {
         .stateIn(scope, SharingStarted.Eagerly, settings.mediaPolicy(network.network.value).value)
 
     val previews = PreviewQueue(
-        NodeAttributeLoader(sdk, scope, File(app.cacheDir, "previews"), NodeAttributeLoader.Kind.PREVIEW, concurrency = 2, maxBytes = PREVIEW_CACHE),
+        NodeAttributeLoader(sdk, scope, File(app.cacheDir, "previews"), cacheCrypto, NodeAttributeLoader.Kind.PREVIEW, concurrency = 2, maxBytes = PREVIEW_CACHE),
         mediaPolicy,
         scope,
     ) { session.awaitReady() }
@@ -59,15 +61,15 @@ class AppGraph(app: Application) {
     init {
         scope.launch { network.connections.drop(1).collect { previews.reset() } }
     }
-    val originals = OriginalFiles(sdk, File(app.cacheDir, "originals")) { settings.photoCacheLimit.value }
-    val videoCache by lazy { VideoCache(app, File(app.cacheDir, "video"), settings.videoCacheLimit.value) }
+    val originals = OriginalFiles(sdk, File(app.cacheDir, "originals"), cacheCrypto) { settings.photoCacheLimit.value }
+    val videoCache by lazy { VideoCache(app, File(app.cacheDir, "video"), settings.videoCacheLimit.value, cacheCrypto) }
     val updater = Updater(app, settings, scope)
     val localCopies = LocalCopies(File(app.filesDir, "local-copies.json"), scope)
     val privateFiles = dev.megaclient.privatefiles.PrivateFiles(File(app.filesDir, "private"), session, scope)
     private val privateDownloader = dev.megaclient.privatefiles.PrivateDownloader(sdk, privateFiles)
     val transfers = TransferEngine(app, sdk, session, settings, scope, localCopies, ::localSource, privateFiles, privateDownloader)
-    val recents = Recents(sdk, session, scope, File(app.filesDir, "recents"))
-    val notes = NoteToSelf(app, sdk, session, transfers, scope)
+    val recents = Recents(sdk, session, scope, File(app.filesDir, "recents"), cacheCrypto)
+    val notes = NoteToSelf(app, sdk, session, transfers, scope, cacheCrypto)
 
     suspend fun signOut() {
         transfers.clearAll()
@@ -91,8 +93,8 @@ class AppGraph(app: Application) {
         privateFiles.find(handle, size)?.let { entry ->
             return LocalSource(size) { privateFiles.reader(entry).stream() }
         }
-        originals.cached(handle)?.takeIf { it.length() == size }?.let { file ->
-            return LocalSource(size) { file.inputStream() }
+        originals.cached(handle)?.takeIf { cacheCrypto.length(it) == size }?.let { sealed ->
+            return LocalSource(size) { cacheCrypto.open(sealed) }
         }
         localCopies.find(handle, size)?.let { uri ->
             return LocalSource(size) { openLocal(uri) }
@@ -139,7 +141,7 @@ private const val PREVIEW_CACHE = 500L * 1000 * 1000
 /** Less than this already on the device isn't worth reading a download through the cache for. */
 private const val MIN_REUSED_BYTES = 1L * 1000 * 1000
 
-class MegaClientApp : Application() {
+class MegaClientApp : Application(), coil.ImageLoaderFactory {
     lateinit var graph: AppGraph
         private set
 
@@ -151,4 +153,12 @@ class MegaClientApp : Application() {
         dev.megaclient.transfers.TransferService.ensureChannel(this)
         graph.session.resume()
     }
+
+    /** Coil's loader, able to show the encrypted images in the caches. */
+    override fun newImageLoader(): coil.ImageLoader = coil.ImageLoader.Builder(this)
+        .components {
+            add(dev.megaclient.crypto.SealedFileFetcher.Factory(graph.cacheCrypto))
+            add(dev.megaclient.crypto.SealedFileFetcher.Key())
+        }
+        .build()
 }

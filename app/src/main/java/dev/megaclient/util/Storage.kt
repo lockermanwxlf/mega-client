@@ -72,15 +72,4 @@ object Storage {
             true
         }
     }.getOrDefault(false)
-
-    fun saveCopy(context: Context, treeUri: String, file: java.io.File, name: String): Boolean = runCatching {
-        val tree = Uri.parse(treeUri)
-        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        val mime = android.webkit.MimeTypeMap.getSingleton()
-            .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
-        val target = DocumentsContract.createDocument(context.contentResolver, parent, mime, name)
-            ?: return@runCatching false
-        context.contentResolver.openOutputStream(target)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
-        true
-    }.getOrDefault(false)
 }

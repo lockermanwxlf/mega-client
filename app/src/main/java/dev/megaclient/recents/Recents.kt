@@ -60,9 +60,12 @@ class Recents(
     private val session: SessionManager,
     private val scope: CoroutineScope,
     private val dir: File,
+    private val crypto: dev.megaclient.crypto.CacheCrypto,
 ) {
     init {
         dir.mkdirs()
+        // Saved before they were encrypted.
+        dir.listFiles { f -> !f.name.endsWith(".mcs") }?.forEach { it.delete() }
     }
 
     /**
@@ -70,7 +73,7 @@ class Recents(
      * into buckets per folder and time. The SDK works this out from its local node cache, so it
      * costs no network round trip.
      */
-    val all = RecentsFeed(sdk, session, scope, File(dir, "recents.json"), ::fetchAll)
+    val all = RecentsFeed(sdk, session, scope, File(dir, "recents.mcs"), crypto, ::fetchAll)
 
     private val folders = mutableMapOf<Long, RecentsFeed>()
 
@@ -80,14 +83,14 @@ class Recents(
      */
     fun folder(handle: Long): RecentsFeed = synchronized(folders) {
         folders.getOrPut(handle) {
-            RecentsFeed(sdk, session, scope, File(dir, "folder-$handle.json")) { fetchFolder(handle) }
+            RecentsFeed(sdk, session, scope, File(dir, "folder-$handle.mcs"), crypto) { fetchFolder(handle) }
         }
     }
 
     /** Drops a folder's feed and its saved result, when its tab is removed. */
     fun forget(handle: Long) {
         synchronized(folders) { folders.remove(handle) }?.close()
-        File(dir, "folder-$handle.json").delete()
+        File(dir, "folder-$handle.mcs").delete()
     }
 
     fun clear() {
@@ -188,6 +191,7 @@ class RecentsFeed(
     private val session: SessionManager,
     parentScope: CoroutineScope,
     private val file: File,
+    private val crypto: dev.megaclient.crypto.CacheCrypto,
     private val fetch: suspend () -> List<RecentBucket>,
 ) {
     private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
@@ -247,14 +251,14 @@ class RecentsFeed(
 
     private suspend fun loadSnapshot() = withContext(Dispatchers.IO) {
         if (!file.exists()) return@withContext
-        val buckets = runCatching { json.decodeFromString<List<RecentBucket>>(file.readText()) }.getOrNull() ?: return@withContext
+        crypto.awaitKey()
+        val text = crypto.readText(file) ?: return@withContext
+        val buckets = runCatching { json.decodeFromString<List<RecentBucket>>(text) }.getOrNull() ?: return@withContext
         _state.update { if (it.loaded || it.buckets.isNotEmpty()) it else it.copy(buckets = buckets, fromCache = true) }
     }
 
     private suspend fun save(buckets: List<RecentBucket>) = withContext(Dispatchers.IO) {
-        val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(json.encodeToString(buckets.take(SNAPSHOT_BUCKETS)))
-        tmp.renameTo(file)
+        crypto.writeText(file, json.encodeToString(buckets.take(SNAPSHOT_BUCKETS)))
     }
 
     private companion object {

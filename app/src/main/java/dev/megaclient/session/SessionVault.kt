@@ -37,14 +37,30 @@ import javax.crypto.spec.SecretKeySpec
  * the account's master key, so it can be made again by signing in). Both are sealed together, so
  * one unlock opens both.
  */
-class Secrets(val session: String, val storageKey: ByteArray?) {
-    fun encode(): String = if (storageKey == null) session
-    else session + "\n" + Base64.encodeToString(storageKey, Base64.NO_WRAP)
+/**
+ * What the vault keeps: the session, the storage key (made from the master key, see
+ * SessionManager), and the key the SDK's databases for this session are encrypted with (random;
+ * it only has to last as long as the session).
+ */
+class Secrets(val session: String, val storageKey: ByteArray?, val databaseKey: String? = null) {
+    fun encode(): String = listOf(
+        session,
+        storageKey?.let { Base64.encodeToString(it, Base64.NO_WRAP) }.orEmpty(),
+        databaseKey.orEmpty(),
+    ).joinToString("\n").trimEnd('\n')
+
+    fun withStorageKey(key: ByteArray) = Secrets(session, key, databaseKey)
+
+    fun withDatabaseKey(key: String) = Secrets(session, storageKey, key)
 
     companion object {
         fun decode(text: String): Secrets {
-            val parts = text.split('\n', limit = 2)
-            return Secrets(parts[0], parts.getOrNull(1)?.let { Base64.decode(it, Base64.NO_WRAP) })
+            val parts = text.split('\n', limit = 3)
+            return Secrets(
+                parts[0],
+                parts.getOrNull(1)?.takeIf { it.isNotEmpty() }?.let { Base64.decode(it, Base64.NO_WRAP) },
+                parts.getOrNull(2)?.takeIf { it.isNotEmpty() },
+            )
         }
     }
 }

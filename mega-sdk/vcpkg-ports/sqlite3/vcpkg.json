@@ -1,0 +1,26 @@
+{
+  "name": "sqlite3",
+  "version": "3.53.4",
+  "port-version": 100,
+  "description": "SQLite built from SQLite3 Multiple Ciphers (https://github.com/utelle/SQLite3MultipleCiphers), which adds page-level database encryption. Replaces vcpkg's sqlite3 port for mega-client's SDK build.",
+  "homepage": "https://utelle.github.io/SQLite3MultipleCiphers/",
+  "license": "MIT",
+  "dependencies": [
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    },
+    {
+      "name": "vcpkg-cmake-config",
+      "host": true
+    }
+  ],
+  "default-features": [
+    "json1"
+  ],
+  "features": {
+    "json1": {
+      "description": "JSON functions (built in to SQLite; kept so the SDK's manifest resolves)"
+    }
+  }
+}

@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import nz.mega.sdk.DatabaseKey
 import nz.mega.sdk.MegaError
 
 sealed interface SessionState {
@@ -42,6 +43,9 @@ class SessionManager(
     private val scope: CoroutineScope,
 ) {
     private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
+
+    /** The SDK's own files (see SdkGateway). */
+    private val sdkDir = java.io.File(context.filesDir, "sdk")
 
     /** Where the session is kept, encrypted. */
     val vault = SessionVault(prefs)
@@ -93,10 +97,11 @@ class SessionManager(
                 null
             }
         }
-        val secrets = current ?: return
-        secrets.storageKey?.let { _storageKey.value = it }
-        val session = secrets.session
+        val saved = current ?: return
+        saved.storageKey?.let { _storageKey.value = it }
         if (connectJob?.isActive == true || _state.value == SessionState.Ready) return
+        val secrets = useDatabaseKey(saved)
+        val session = secrets.session
         connectJob = scope.launch {
             _state.value = SessionState.Connecting("Signing in", null)
             try {
@@ -137,6 +142,7 @@ class SessionManager(
     }
 
     suspend fun login(email: String, password: String, pin: String?): LoginResult {
+        val databaseKey = startNewDatabases()
         try {
             if (pin == null) {
                 sdk.call { login(email, password, it) }
@@ -155,7 +161,7 @@ class SessionManager(
         }
 
         val session = sdk.read { dumpSession() } ?: return LoginResult.Error("Login failed.")
-        current = Secrets(session, null)
+        current = Secrets(session, null, databaseKey)
         ensureStorageKey()
 
         connectJob = scope.launch {
@@ -173,12 +179,13 @@ class SessionManager(
      * account, resuming [existing] if given or creating a new one. Returns its session id.
      */
     suspend fun signInEphemeral(existing: String?): String {
+        val databaseKey = startNewDatabases()
         val session = if (existing != null) {
             sdk.request(start = { resumeCreateAccountEphemeralPlusPlus(existing, it) }) { it.sessionKey } ?: existing
         } else {
             sdk.request(start = { createEphemeralAccountPlusPlus("mega-client", "dev", it) }) { it.sessionKey }
         }
-        current = Secrets(session, null)
+        current = Secrets(session, null, databaseKey)
         ensureStorageKey()
         prefs.edit().putBoolean(KEY_EPHEMERAL, true).apply()
         loadNodes()
@@ -195,7 +202,7 @@ class SessionManager(
         var updated = secrets
         if (secrets.storageKey == null) {
             val master = runCatching { sdk.read { exportMasterKey() } }.getOrNull()
-            if (master != null) updated = Secrets(secrets.session, storageKeyFrom(master))
+            if (master != null) updated = secrets.withStorageKey(storageKeyFrom(master))
             else Log.w(TAG, "No master key to make the storage key from")
         }
         // A new sign-in is saved here too, with its key when there is one.
@@ -231,6 +238,46 @@ class SessionManager(
         runCatching { sdk.call { logout(it) } }
         clearLocalState()
         _state.value = SessionState.SignedOut
+    }
+
+    /**
+     * Gives the SDK the key its databases for [secrets]' session are encrypted with, before it
+     * opens them. A session saved before they were encrypted gets a key now, and its old,
+     * unencrypted databases are deleted (the SDK fetches the file tree again, once).
+     */
+    private fun useDatabaseKey(secrets: Secrets): Secrets {
+        val key = secrets.databaseKey
+        if (key != null) {
+            DatabaseKey.set(key)
+            return secrets
+        }
+        val updated = secrets.withDatabaseKey(startNewDatabases())
+        current = updated
+        vault.write(updated)
+        return updated
+    }
+
+    /**
+     * Before signing in (or resuming a session saved before databases were encrypted): deletes
+     * databases left from earlier sessions, makes a new database key and gives it to the SDK.
+     */
+    private fun startNewDatabases(): String {
+        deleteAccountDatabases()
+        val key = ByteArray(32).also(java.security.SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
+        DatabaseKey.set(key)
+        return key
+    }
+
+    /**
+     * The SDK's databases for signed-in sessions: its file tree, transfers and status caches, and
+     * the file service's. Not its preferences, or the file service's one for no account, which
+     * aren't encrypted (see the SDK patch encrypt-databases.patch). Only while none are open.
+     */
+    private fun deleteAccountDatabases() {
+        sdkDir.listFiles { f -> f.isFile && f.name.startsWith("megaclient_statecache") && "_prefs." !in f.name }
+            ?.forEach { it.delete() }
+        java.io.File(sdkDir, "file-service").listFiles { f -> f.isDirectory && !f.name.startsWith("public") }
+            ?.forEach { it.deleteRecursively() }
     }
 
     private fun clearLocalState() {

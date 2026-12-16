@@ -26,7 +26,6 @@ import nz.mega.sdk.MegaApiJava
 import nz.mega.sdk.MegaNode
 import nz.mega.sdk.MegaSearchFilter
 import nz.mega.sdk.MegaSearchPage
-import nz.mega.sdk.MegaTransfer
 import nz.mega.sdk.MegaUploadOptions
 import java.io.File
 import java.text.SimpleDateFormat

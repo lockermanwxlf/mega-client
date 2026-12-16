@@ -18,6 +18,11 @@ Build and install:
 
 The MEGA SDK is built from source. `megasdk/` is a git submodule pinned to an upstream SDK tag, and the `:mega-sdk` Gradle module compiles it with the NDK version pinned in `mega-sdk/build.gradle.kts`. The build also fetches vcpkg into `.cache/vcpkg` and builds the SDK's C/C++ dependencies there.
 
+Two things change the SDK as it's built, and leave the submodule as it is:
+
+- `mega-sdk/patches/*.patch` are applied to the submodule for the build and taken out afterwards. `encrypt-databases.patch` encrypts the SDK's databases with a key the app sets (`nz.mega.sdk.DatabaseKey`).
+- `mega-sdk/vcpkg-ports/sqlite3` replaces vcpkg's SQLite with [SQLite3 Multiple Ciphers](https://github.com/utelle/SQLite3MultipleCiphers), which is the same SQLite with page-level encryption added.
+
 The first build of each CPU architecture takes several minutes; later builds are incremental. By default all four architectures are built. To build fewer while developing, set the `megaSdk.abis` Gradle property, for example in `~/.gradle/gradle.properties`:
 
 ```properties

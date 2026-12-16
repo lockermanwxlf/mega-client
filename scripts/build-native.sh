@@ -62,6 +62,9 @@ fi
 
 # Release-only wrappers around the SDK's own triplets (see mega-sdk/vcpkg-triplets).
 TRIPLET_DIR="${ROOT_DIR}/mega-sdk/vcpkg-triplets"
+# Our ports, ahead of the SDK's own overlays: sqlite3 is SQLite3 Multiple Ciphers, so the
+# SDK's databases can be encrypted.
+PORT_DIR="${ROOT_DIR}/mega-sdk/vcpkg-ports"
 case "$(uname -s)/$(uname -m)" in
     Darwin/arm64) host_triplet="arm64-osx-release" ;;
     Darwin/x86_64) host_triplet="x64-osx-release" ;;
@@ -84,6 +87,7 @@ mkdir -p \
     "${OUTPUT_DIR}/jniLibs" \
     "${OUTPUT_DIR}/resources/META-INF"
 cp "${SDK_DIR}/LICENSE" "${OUTPUT_DIR}/resources/META-INF/LICENSE-mega-sdk"
+cp "${ROOT_DIR}/mega-sdk/vcpkg-ports/sqlite3/LICENSE-sqlite3mc" "${OUTPUT_DIR}/resources/META-INF/LICENSE-sqlite3mc"
 
 # Our fixes to the SDK (mega-sdk/patches/*.patch) are applied to the submodule for the build
 # only and taken out again on exit, so the submodule stays at its upstream commit.
@@ -135,6 +139,7 @@ for abi in ${BUILD_ABIS}; do
         -B "${build_dir}" \
         -DVCPKG_ROOT="${VCPKG_ROOT}" \
         -DVCPKG_OVERLAY_TRIPLETS="${TRIPLET_DIR}" \
+        -DVCPKG_OVERLAY_PORTS="${PORT_DIR}" \
         -DVCPKG_TARGET_TRIPLET="${triplet}" \
         -DVCPKG_HOST_TRIPLET="${host_triplet}" \
         -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \

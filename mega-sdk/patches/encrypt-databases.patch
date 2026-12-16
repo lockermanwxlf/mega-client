@@ -1,0 +1,189 @@
+diff --git a/include/mega/db/database_key.h b/include/mega/db/database_key.h
+new file mode 100644
+index 0000000..aaad8ab
+--- /dev/null
++++ b/include/mega/db/database_key.h
+@@ -0,0 +1,89 @@
++/**
++ * @file mega/db/database_key.h
++ * @brief mega-client: encrypts the SDK's databases (SQLite3 Multiple Ciphers, ChaCha20-Poly1305).
++ *
++ * The app sets a key (MegaApi::setDatabaseKey) before signing in; every account database
++ * opened after that is encrypted with it. Two databases aren't encrypted, because the SDK can
++ * open them before the app has a key (at start, or while the app is locked): the preferences
++ * database (transfer settings only) and the file service's database for no account. One that
++ * already exists unencrypted (from before this change) is left as it is, so it still opens;
++ * the app deletes old account databases once, so they're made again, encrypted.
++ */
++#pragma once
++
++#include <sqlite3.h>
++
++#include <cstring>
++#include <fstream>
++#include <mutex>
++#include <string>
++
++namespace mega
++{
++namespace dbkey
++{
++
++inline std::mutex& keyMutex()
++{
++    static std::mutex m;
++    return m;
++}
++
++inline std::string& keyStorage()
++{
++    static std::string key;
++    return key;
++}
++
++/** Sets the key for databases opened from now on; empty turns encryption off. */
++inline void set(const std::string& key)
++{
++    std::lock_guard<std::mutex> lock(keyMutex());
++    keyStorage() = key;
++}
++
++/** False for the databases that are never encrypted (see the top of this file). */
++inline bool isAccountDatabase(const std::string& path)
++{
++    const auto slash = path.find_last_of('/');
++    const auto name = slash == std::string::npos ? path : path.substr(slash + 1);
++    if (name.find("_prefs.") != std::string::npos)
++        return false;
++    return path.find("/file-service/public") == std::string::npos;
++}
++
++/** True if [path] is an existing database that isn't encrypted. */
++inline bool isPlainDatabase(const std::string& path)
++{
++    static const char header[] = "SQLite format 3";
++    char start[sizeof(header)] = {};
++    std::ifstream in(path, std::ios::binary);
++    if (!in.read(start, sizeof(start)))
++        return false;
++    return std::memcmp(start, header, sizeof(header)) == 0;
++}
++
++/**
++ * Keys a connection just opened on [path], before anything else is done with it. False if the
++ * key doesn't open it.
++ */
++inline bool apply(sqlite3* db, const std::string& path)
++{
++    std::string key;
++    {
++        std::lock_guard<std::mutex> lock(keyMutex());
++        key = keyStorage();
++    }
++    if (key.empty() || !isAccountDatabase(path) || isPlainDatabase(path))
++        return true;
++    // The key is random and already 256 bits, so one round of key derivation is enough (the
++    // default, 64007, would cost time on every open).
++    sqlite3mc_config_cipher(db, "chacha20", "kdf_iter", 1);
++    if (sqlite3_key(db, key.data(), static_cast<int>(key.size())) != SQLITE_OK)
++        return false;
++    // The key is only checked when the database is first read.
++    return sqlite3_exec(db, "SELECT count(*) FROM sqlite_master", nullptr, nullptr, nullptr) == SQLITE_OK;
++}
++
++} // namespace dbkey
++} // namespace mega
+diff --git a/include/megaapi.h b/include/megaapi.h
+index fc02c2d..43fa61e 100644
+--- a/include/megaapi.h
++++ b/include/megaapi.h
+@@ -14759,6 +14759,16 @@ class MegaApi
+          */
+         static void setLogLevel(int logLevel);
+ 
++        /**
++         * @brief mega-client: sets the key the SDK's databases are encrypted with.
++         *
++         * Databases opened after this call are encrypted with the key (any text; the app passes
++         * a random 256-bit key as hex). Call it before signing in, and with the same key every
++         * time for the same session, or its databases won't open. Databases that already exist
++         * unencrypted are left unencrypted. NULL or empty turns encryption off.
++         */
++        static void setDatabaseKey(const char* key);
++
+         /**
+         * @brief Turn on extra detailed logging for some modules
+         *
+diff --git a/src/common/database.cpp b/src/common/database.cpp
+index 490fc7e..8dcdeec 100644
+--- a/src/common/database.cpp
++++ b/src/common/database.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include <sqlite3.h>
+ 
++#include <mega/db/database_key.h>
+ #include <mega/common/badge.h>
+ #include <mega/common/database.h>
+ #include <mega/common/logger.h>
+@@ -77,6 +78,10 @@ Database::Database(Logger& logger, const LocalPath& path)
+     if (result != SQLITE_OK)
+         throw failed(sqlite3_errstr(result));
+ 
++    // mega-client: encrypted with the app's key, if one is set.
++    if (!dbkey::apply(mDB.get(), mPath))
++        throw failed("the database key doesn't open it");
++
+     // Try and enable write-ahead logging.
+     auto message = execute("pragma journal_mode = WAL");
+ 
+diff --git a/src/db/sqlite.cpp b/src/db/sqlite.cpp
+index 337d317..30be599 100644
+--- a/src/db/sqlite.cpp
++++ b/src/db/sqlite.cpp
+@@ -22,6 +22,7 @@
+ #include "mega.h"
+ #include "mega/common/error_or.h"
+ #include "mega/mediats_utils.h"
++#include "mega/db/database_key.h"
+ 
+ #include <algorithm>
+ #include <limits>
+@@ -400,6 +401,13 @@ bool SqliteDbAccess::openDBAndCreateStatecache(sqlite3 **db, FileSystemAccess &f
+         return false;
+     }
+ 
++    if (!dbkey::apply(*db, dbPath.toPath(false)))
++    {
++        LOG_err << "Database key doesn't open " << dbPath;
++        sqlite3_close(*db);
++        return false;
++    }
++
+ #if !(TARGET_OS_IPHONE)
+     result = sqlite3_exec(*db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
+     if (result)
+diff --git a/src/megaapi.cpp b/src/megaapi.cpp
+index 2984f5d..8a8c7f5 100644
+--- a/src/megaapi.cpp
++++ b/src/megaapi.cpp
+@@ -20,6 +20,7 @@
+  */
+ 
+ #include "megaapi.h"
++#include "mega/db/database_key.h"
+ 
+ #include "mega.h"
+ #include "megaapi_impl.h"
+@@ -2279,6 +2280,11 @@ void MegaApi::setLogLevel(int logLevel)
+     MegaApiImpl::setLogLevel(logLevel);
+ }
+ 
++void MegaApi::setDatabaseKey(const char* key)
++{
++    dbkey::set(key ? key : "");
++}
++
+ void MegaApi::setLogExtraForModules(bool networking, bool syncs)
+ {
+     return pImpl->setLogExtraForModules(networking, syncs);

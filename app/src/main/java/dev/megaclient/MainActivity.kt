@@ -83,6 +83,21 @@ class MainActivity : FragmentActivity() {
         graph.lock.onReturn()
     }
 
+    /**
+     * Unlocking after coming back to the app could leave the lock screen showing until the
+     * screen was touched: the frame drawn as the system unlock prompt closes was skipped as
+     * unchanged, and nothing asked for another. Redrawing when the window has focus again (the
+     * prompt has gone) shows what's really there.
+     */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) redrawAll(window.decorView)
+    }
+
+    private fun redrawAll(view: android.view.View) {
+        view.invalidate()
+        if (view is android.view.ViewGroup) for (i in 0 until view.childCount) redrawAll(view.getChildAt(i))
+    }
     override fun onResume() {
         super.onResume()
         hideFromRecentsIfLocked()

@@ -194,23 +194,30 @@ class NoteToSelf(
         return textLoads.getOrPut(handle) { Mutex() }.withLock {
             crypto.readText(cached)?.let { return@withLock it }
             runCatching {
-                val node = sdk.read { getNodeByHandle(handle) } ?: return@withLock null
-                val temp = File(textDir, "$handle.download").apply { delete() }
-                sdk.transfer {
-                    startDownload(
-                        node, temp.absolutePath, null, null, true, null,
-                        MegaTransfer.COLLISION_CHECK_ASSUMEDIFFERENT,
-                        MegaTransfer.COLLISION_RESOLUTION_OVERWRITE,
-                        it,
-                    )
-                }
-                // The SDK writes it unencrypted; keep only the encrypted copy.
-                val text = temp.readText()
-                temp.delete()
+                val size = sdk.read { getNodeByHandle(handle) }?.size ?: return@withLock null
+                // Streamed into memory, so it's only ever on the device encrypted.
+                val text = withContext(Dispatchers.IO) { readStreamed(handle, size) }
                 crypto.writeText(cached, text)
                 text
             }.onFailure { Log.w(TAG, "Couldn't load note $handle", it) }.getOrNull()
         }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun readStreamed(handle: Long, size: Long): String {
+        val source = dev.megaclient.sdk.MegaStreamDataSource(sdk, null)
+        val spec = androidx.media3.datasource.DataSpec(dev.megaclient.sdk.MegaStreamDataSource.uriFor(handle))
+        if (size == 0L) return ""
+        val bytes = ByteArray(size.toInt())
+        androidx.media3.datasource.DataSourceInputStream(source, spec).use { input ->
+            var at = 0
+            while (at < bytes.size) {
+                val n = input.read(bytes, at, bytes.size - at)
+                if (n < 0) throw java.io.IOException("The note ended early")
+                at += n
+            }
+        }
+        return bytes.toString(Charsets.UTF_8)
     }
 
     fun cachedText(handle: Long): String? = crypto.readText(textFile(handle))

@@ -150,6 +150,8 @@ class MegaClientApp : Application(), coil.ImageLoaderFactory {
         // Before anything loads the SDK: its file access goes through this class.
         FileWrapper.init(this)
         graph = AppGraph(this)
+        // Lets the SDK upload files the app keeps encrypted (notes being sent).
+        dev.megaclient.crypto.SealedSource.register(this, graph.cacheCrypto)
         dev.megaclient.transfers.TransferService.ensureChannel(this)
         graph.session.resume()
     }

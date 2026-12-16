@@ -20,7 +20,7 @@ The MEGA SDK is built from source. `megasdk/` is a git submodule pinned to an up
 
 Two things change the SDK as it's built, and leave the submodule as it is:
 
-- `mega-sdk/patches/*.patch` are applied to the submodule for the build and taken out afterwards. `encrypt-databases.patch` encrypts the SDK's databases with a key the app sets (`nz.mega.sdk.DatabaseKey`).
+- `mega-sdk/patches/*.patch` are applied to the submodule for the build and taken out afterwards. `encrypt-databases.patch` encrypts the SDK's databases with a key the app sets (`nz.mega.sdk.DatabaseKey`). `thumbnails-in-memory.patch` returns thumbnails and previews in memory instead of writing them, so the app can encrypt them first.
 - `mega-sdk/vcpkg-ports/sqlite3` replaces vcpkg's SQLite with [SQLite3 Multiple Ciphers](https://github.com/utelle/SQLite3MultipleCiphers), which is the same SQLite with page-level encryption added.
 
 The first build of each CPU architecture takes several minutes; later builds are incremental. By default all four architectures are built. To build fewer while developing, set the `megaSdk.abis` Gradle property, for example in `~/.gradle/gradle.properties`:

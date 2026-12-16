@@ -111,10 +111,22 @@ abstract class FileWrapper {
             appContext = context.applicationContext
         }
 
+        /**
+         * Opens the app's own sources (URIs that start with [APP_PREFIX]): files the app keeps
+         * encrypted, given to the SDK to upload. Set by the app at startup.
+         */
+        @Volatile
+        var appSources: ((String) -> FileWrapper?)? = null
+
+        /** URIs for [appSources]. A content:// URI, so the SDK doesn't treat it as a path. */
+        const val APP_PREFIX = "content://dev.megaclient.app/"
+
         /** The entry at [uri] (a path or a content:// URI), or null if it doesn't exist. */
         @JvmStatic
         fun getFromUri(uri: String): FileWrapper? = guard("getFromUri") {
-            if (isPath(uri)) {
+            if (uri.startsWith(APP_PREFIX)) {
+                appSources?.invoke(uri)
+            } else if (isPath(uri)) {
                 File(uri).takeIf { it.exists() }?.let { PathFile(it) }
             } else {
                 SafDocument.open(Uri.parse(uri))

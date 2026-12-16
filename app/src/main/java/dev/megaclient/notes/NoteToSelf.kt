@@ -105,6 +105,7 @@ class NoteToSelf(
     init {
         // Saved before they were encrypted.
         File(dir, "list.json").delete()
+        outbox.listFiles { f -> !f.name.endsWith(".mcs") }?.forEach { it.delete() }
         textDir.listFiles { f -> !f.name.endsWith(".mcs") }?.forEach { it.delete() }
         scope.launch { loadSnapshot() }
         // Every time the session becomes ready (startup, or signing in again), load the folder.
@@ -252,7 +253,9 @@ class NoteToSelf(
         try {
             val folder = folder(create = true) ?: error("no folder")
             val name = "note-${STAMP.get()!!.format(Date())}.txt"
-            val file = File(outbox, "${pending.id}.txt").apply { writeText(text) }
+            // Kept encrypted; the SDK reads it through SealedSource, decrypted as it reads.
+            val file = File(outbox, "${pending.id}.mcs")
+            if (!crypto.writeText(file, text)) error("The app is locked")
             val handle = sdk.transfer {
                 val options = MegaUploadOptions.createInstance().apply {
                     setFileName(name)
@@ -260,7 +263,7 @@ class NoteToSelf(
                     // The SDK deletes the outbox file once it's uploaded.
                     setIsSourceTemporary(true)
                 }
-                startUpload(file.absolutePath, folder, null, options, it)
+                startUpload(dev.megaclient.crypto.SealedSource.uriFor(file), folder, null, options, it)
             }
             // We know the text already: cache it so it never needs downloading.
             crypto.writeText(textFile(handle), text)

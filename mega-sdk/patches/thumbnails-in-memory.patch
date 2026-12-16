@@ -1,0 +1,58 @@
+mega-client: thumbnails and previews returned in memory.
+
+getThumbnail / getPreview (and getNodeAttribute generally) with the destination path
+"mega-client:memory" don't write a file: the image comes back in the finished request's
+getText(), base64 encoded (MEGA's URL-safe alphabet, no padding). The app encrypts it before
+anything reaches storage; written by the SDK, the image would be on disk unencrypted until the
+app got to it.
+
+diff --git a/src/megaapi_impl.cpp b/src/megaapi_impl.cpp
+index 9dbb90a..9f0e9d8 100644
+--- a/src/megaapi_impl.cpp
++++ b/src/megaapi_impl.cpp
+@@ -16330,6 +16330,10 @@ void MegaApiImpl::updatepcr_result(error e, ipcactions_t action)
+     fireOnRequestFinish(request, std::make_unique<MegaErrorPrivate>(e));
+ }
+ 
++// mega-client: a thumbnail or preview requested with this as its destination path is returned in
++// the request's text, base64 encoded, and not written anywhere (see getThumbnail in megaapi.h).
++static const char* const MEMORY_ATTR_DESTINATION = "mega-client:memory";
++
+ void MegaApiImpl::fa_complete(handle, fatype, const char* data, uint32_t len)
+ {
+     int tag = client->restag;
+@@ -16341,15 +16345,28 @@ void MegaApiImpl::fa_complete(handle, fatype, const char* data, uint32_t len)
+ 
+         tag = int(request->getNumber());
+ 
+-        auto f = client->fsaccess->newfileaccess();
+         string filePath(request->getFile());
+-        auto localPath = LocalPath::fromAbsolutePath(filePath);
+-        fsAccess->unlinklocal(localPath);
++        bool success;
++        if (filePath == MEMORY_ATTR_DESTINATION)
++        {
++            // mega-client: the bytes go back on the request (getText, base64) instead of to a
++            // file, so the app can encrypt them before anything is written.
++            string encoded;
++            Base64::btoa(string(data, len), encoded);
++            request->setText(encoded.c_str());
++            success = true;
++        }
++        else
++        {
++            auto f = client->fsaccess->newfileaccess();
++            auto localPath = LocalPath::fromAbsolutePath(filePath);
++            fsAccess->unlinklocal(localPath);
+ 
+-        bool success = f->fopen(localPath, OPEN_WRONLY, FSLogging::logOnError) &&
+-                       f->fwrite((const byte*)data, len, 0);
++            success = f->fopen(localPath, OPEN_WRONLY, FSLogging::logOnError) &&
++                      f->fwrite((const byte*)data, len, 0);
+ 
+-        f.reset();
++            f.reset();
++        }
+ 
+         fireOnRequestFinish(request, std::make_unique<MegaErrorPrivate>(success ? API_OK : API_EWRITE));
+     }

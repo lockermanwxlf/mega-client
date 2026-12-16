@@ -64,21 +64,6 @@ class CacheCrypto(private val storageKey: () -> StateFlow<ByteArray?>) {
 
     fun readText(file: File): String? = read(file)?.toString(Charsets.UTF_8)
 
-    /** Encrypts [plain] into [target] and deletes [plain]. False (and both gone) if it can't. */
-    fun seal(plain: File, target: File): Boolean {
-        try {
-            val key = key() ?: return false
-            val partial = File(target.path + ".sealing")
-            plain.inputStream().use { input -> writeStream(partial, key, input, plain.length()) }
-            return partial.renameTo(target)
-        } catch (e: IOException) {
-            Log.w(TAG, "Couldn't encrypt ${plain.name}", e)
-            return false
-        } finally {
-            plain.delete()
-        }
-    }
-
     /**
      * [text] encrypted (AES-GCM, random nonce) as one base64 line, for files written a line at a
      * time. Throws if the key isn't known.

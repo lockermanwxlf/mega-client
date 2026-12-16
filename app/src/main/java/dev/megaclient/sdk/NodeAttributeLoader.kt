@@ -13,8 +13,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Fetches thumbnails or previews (small images stored as node attributes, not transfers) into a
- * disk cache, encrypted with [crypto]. (The SDK writes each one unencrypted; it's encrypted and
- * that copy deleted as soon as it arrives.) Requests for the same node are shared, and only a few run at once so scrolling a
+ * disk cache, encrypted with [crypto]. The SDK hands each one back in memory (our patch
+ * thumbnails-in-memory.patch), so it's never written unencrypted. Requests for the same node are shared, and only a few run at once so scrolling a
  * huge folder cannot flood the SDK's request queue.
  */
 class NodeAttributeLoader(
@@ -65,12 +65,12 @@ class NodeAttributeLoader(
         val available = if (kind == Kind.THUMBNAIL) node.hasThumbnail() else node.hasPreview()
         if (!available) return null
         val target = fileFor(handle)
-        val partial = File(dir, "$handle.part")
-        sdk.call {
-            if (kind == Kind.THUMBNAIL) getThumbnail(node, partial.absolutePath, it)
-            else getPreview(node, partial.absolutePath, it)
-        }
-        if (!crypto.seal(partial, target)) return null
+        val encoded = sdk.request(start = {
+            if (kind == Kind.THUMBNAIL) getThumbnail(node, IN_MEMORY, it)
+            else getPreview(node, IN_MEMORY, it)
+        }) { it.text } ?: return null
+        val bytes = android.util.Base64.decode(encoded, android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP)
+        if (!crypto.write(target, bytes)) return null
         if (maxBytes > 0 && ++sinceRetrim >= TRIM_EVERY) {
             sinceRetrim = 0
             trim()
@@ -101,5 +101,8 @@ class NodeAttributeLoader(
 
     private companion object {
         const val TRIM_EVERY = 50
+
+        /** The destination that makes the SDK return the image instead of writing it. */
+        const val IN_MEMORY = "mega-client:memory"
     }
 }

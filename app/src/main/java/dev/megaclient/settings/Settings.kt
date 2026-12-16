@@ -41,6 +41,17 @@ data class SortOrder(val by: SortField = SortField.NAME, val descending: Boolean
 }
 
 /** A Recents tab: new files anywhere under [handle]. [name] is the folder's name when it was picked. */
+/** How far back a filtered folder download reaches. */
+enum class DownloadPeriod(val one: String, val many: String) { WEEK("week", "weeks"), MONTH("month", "months"), YEAR("year", "years") }
+
+/** The folder download dialog's last choices: everything, or the last [amounts] of one [period]. */
+@Serializable
+data class FolderDownloadChoice(
+    val everything: Boolean = true,
+    val period: DownloadPeriod = DownloadPeriod.MONTH,
+    val amounts: Map<DownloadPeriod, Int> = DownloadPeriod.entries.associateWith { 1 },
+)
+
 @Serializable
 data class RecentsTab(val handle: Long, val name: String)
 
@@ -122,6 +133,20 @@ class Settings(context: Context) {
         _recentsTabs.value = tabs
     }
 
+    private val _folderDownload = MutableStateFlow(
+        prefs.getString(KEY_FOLDER_DOWNLOAD, null)
+            ?.let { runCatching { Json.decodeFromString<FolderDownloadChoice>(it) }.getOrNull() }
+            ?: FolderDownloadChoice(),
+    )
+
+    /** What the folder download dialog was last set to, so it opens the same way next time. */
+    val folderDownload: StateFlow<FolderDownloadChoice> = _folderDownload.asStateFlow()
+
+    fun setFolderDownload(choice: FolderDownloadChoice) {
+        prefs.edit().putString(KEY_FOLDER_DOWNLOAD, Json.encodeToString(choice)).apply()
+        _folderDownload.value = choice
+    }
+
     private val _videoCacheLimit = MutableStateFlow(prefs.getLong(KEY_VIDEO_CACHE_LIMIT, DEFAULT_VIDEO_CACHE))
 
     /** Most bytes of streamed video and audio kept on the device. */
@@ -178,6 +203,7 @@ class Settings(context: Context) {
         const val KEY_VIDEO_CACHE_LIMIT = "video_cache_limit"
         const val KEY_PHOTO_CACHE_LIMIT = "photo_cache_limit"
         const val KEY_RECENTS_TABS = "recents_tabs"
+        const val KEY_FOLDER_DOWNLOAD = "folder_download"
         const val KEY_SORT_FIELD = "sort_field"
         const val KEY_SORT_DESCENDING = "sort_descending"
         const val KEY_INCLUDE_PREVIEWS = "update_include_previews"

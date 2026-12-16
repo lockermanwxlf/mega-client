@@ -7,6 +7,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +26,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
@@ -44,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,11 +60,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -72,7 +81,7 @@ import dev.megaclient.sdk.PreviewQueue
 import dev.megaclient.sdk.NodeRow
 import dev.megaclient.session.SessionState
 import dev.megaclient.ui.common.AppOverflowMenu
-import dev.megaclient.ui.common.rememberDownloader
+import dev.megaclient.ui.common.rememberBatchDownloader
 import dev.megaclient.util.Storage
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -111,11 +120,62 @@ fun DriveScreen(
         Toast.makeText(context, "Upload started", Toast.LENGTH_SHORT).show()
     }
 
-    val downloader = rememberDownloader(graph)
-    fun download(row: NodeRow) = downloader(row.handle, row.name)
+    val download = rememberBatchDownloader(graph)
+    // Long-pressing a row starts selecting; the top bar then acts on the selection.
+    var selected by rememberSaveable(stateSaver = HandleSetSaver) { mutableStateOf(emptySet<Long>()) }
+    val selecting = selected.isNotEmpty()
+    BackHandler(enabled = selecting) { selected = emptySet() }
+    // The rows waiting on the folder download dialog.
+    var askFolders by remember { mutableStateOf<List<NodeRow>?>(null) }
+
+    fun toggle(row: NodeRow) {
+        selected = if (row.handle in selected) selected - row.handle else selected + row.handle
+    }
+
+    fun downloadSelected() {
+        val rows = state.rows.filter { it.handle in selected }
+        if (rows.isEmpty()) return
+        if (rows.any { it.isFolder }) {
+            askFolders = rows
+        } else {
+            download(rows.map { it.handle }, titleFor(rows), null)
+            selected = emptySet()
+        }
+    }
+
+    askFolders?.let { rows ->
+        FolderDownloadDialog(
+            title = titleFor(rows),
+            settings = graph.settings,
+            onDismiss = { askFolders = null },
+            onDownload = { since ->
+                askFolders = null
+                selected = emptySet()
+                download(rows.map { it.handle }, titleFor(rows), since)
+            },
+        )
+    }
 
     Scaffold(
         topBar = {
+            if (selecting) {
+                TopAppBar(
+                    title = { Text("${selected.size} selected") },
+                    navigationIcon = {
+                        IconButton(onClick = { selected = emptySet() }) { Icon(Icons.Default.Close, "Cancel selection") }
+                    },
+                    actions = {
+                        IconButton(onClick = { selected = state.rows.mapTo(HashSet()) { it.handle } }) {
+                            Icon(Icons.Default.SelectAll, "Select all")
+                        }
+                        IconButton(onClick = ::downloadSelected) { Icon(Icons.Default.Download, "Download") }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    ),
+                )
+                return@Scaffold
+            }
             TopAppBar(
                 title = { Text(state.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
@@ -163,7 +223,13 @@ fun DriveScreen(
                         thumbnails = graph.thumbnails,
                         previews = graph.previews,
                         onLoadMore = viewModel::loadMore,
+                        selected = selected,
+                        onLongClick = ::toggle,
                         onClick = { row ->
+                            if (selecting) {
+                                toggle(row)
+                                return@NodeList
+                            }
                             when (row.kind) {
                                 FileKind.FOLDER -> onOpenFolder(row.handle)
                                 FileKind.VIDEO, FileKind.AUDIO -> state.folderHandle?.let { onOpenVideo(row.handle, it) }
@@ -171,7 +237,6 @@ fun DriveScreen(
                                 else -> onOpenFile(row.handle)
                             }
                         },
-                        onDownload = ::download,
                     )
                 }
             }
@@ -220,8 +285,9 @@ private fun NodeList(
     thumbnails: NodeAttributeLoader,
     previews: PreviewQueue,
     onLoadMore: () -> Unit,
+    selected: Set<Long>,
     onClick: (NodeRow) -> Unit,
-    onDownload: (NodeRow) -> Unit,
+    onLongClick: (NodeRow) -> Unit,
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(listState, rows.size) {
@@ -232,27 +298,29 @@ private fun NodeList(
     PrefetchPreviews(previews, listState, rows)
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
         items(rows, key = { it.handle }) { row ->
-            var rowMenu by remember { mutableStateOf(false) }
-            Box {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .combinedClickable(onClick = { onClick(row) }, onLongClick = { rowMenu = true })
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            val isSelected = row.handle in selected
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(if (isSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                    .combinedClickable(onClick = { onClick(row) }, onLongClick = { onLongClick(row) })
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isSelected) {
+                    Icon(
+                        Icons.Default.CheckCircle,
+                        contentDescription = "Selected",
+                        modifier = Modifier.size(40.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
                     NodeIcon(row, thumbnails)
-                    Spacer(Modifier.width(16.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(row.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-                        Text(subtitle(row), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
                 }
-                DropdownMenu(expanded = rowMenu, onDismissRequest = { rowMenu = false }) {
-                    DropdownMenuItem(text = { Text("Download") }, onClick = {
-                        rowMenu = false
-                        onDownload(row)
-                    })
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(row.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                    Text(subtitle(row), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -284,6 +352,14 @@ private fun PrefetchPreviews(previews: PreviewQueue, listState: LazyListState, r
             }
     }
 }
+
+private fun titleFor(rows: List<NodeRow>): String = rows.singleOrNull()?.name ?: "${rows.size} items"
+
+/** Saves the selection across rotation and process death. */
+private val HandleSetSaver = androidx.compose.runtime.saveable.Saver<Set<Long>, LongArray>(
+    save = { it.toLongArray() },
+    restore = { it.toSet() },
+)
 
 private const val PREFETCH_AHEAD = 30
 private const val PREFETCH_BEHIND = 10

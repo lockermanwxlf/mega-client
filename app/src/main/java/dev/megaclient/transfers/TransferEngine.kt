@@ -287,7 +287,7 @@ class TransferEngine(
         )
     }
 
-    fun download(handles: List<Long>, localDir: String, title: String): String = start(
+    fun download(handles: List<Long>, localDir: String, title: String, modifiedSince: Long? = null): String = start(
         BatchRecord(
             id = UUID.randomUUID().toString(),
             kind = BatchKind.DOWNLOAD,
@@ -295,6 +295,7 @@ class TransferEngine(
             sources = handles.map { it.toString() },
             target = localDir,
             existingFiles = settings.existingFiles.value,
+            modifiedSince = modifiedSince,
         ),
     )
 
@@ -497,13 +498,15 @@ class TransferEngine(
         // Files already in each local folder (name to size), listed once per folder when needed.
         val localFiles = HashMap<String, Map<String, Long>>()
 
-        fun addFile(node: MegaNode, dir: FileWrapper) {
+        val since = record.modifiedSince
+        fun addFile(node: MegaNode, dir: Lazy<FileWrapper>) {
+            if (since != null && node.modificationTime < since) return
             // Same name and size counts as already downloaded. Checking here, rather than with
             // the SDK's fingerprint check, also catches copies whose modification time differs
             // (downloaded by another app, or copied from elsewhere).
             if (skipExisting) {
-                val existing = localFiles.getOrPut(dir.getUri()) {
-                    dir.getChildrenWithMetadata().orEmpty().filter { !it.isFolder }.associate { it.name to it.size }
+                val existing = localFiles.getOrPut(dir.value.getUri()) {
+                    dir.value.getChildrenWithMetadata().orEmpty().filter { !it.isFolder }.associate { it.name to it.size }
                 }
                 val name = node.name ?: ""
                 if (existing[name] == node.size || existing[safeName(name)] == node.size) {
@@ -512,7 +515,7 @@ class TransferEngine(
                     return
                 }
             }
-            plan.add(PlanEntry(node.handle.toString(), dir.getUri(), node.size))
+            plan.add(PlanEntry(node.handle.toString(), dir.value.getUri(), node.size))
         }
 
         fun subfolder(parent: FileWrapper, name: String?): FileWrapper =
@@ -521,20 +524,23 @@ class TransferEngine(
 
         try {
             // Local folders are created as the scan reaches them.
+            // With a date filter, a folder is only created once something in it is downloaded,
+            // so folders with nothing recent don't leave empty copies behind.
             val folders = ArrayDeque<Pair<Long, () -> FileWrapper>>()
+            val root = lazyOf(rootDir)
             for (source in record.sources) {
                 val node = sdk.read { getNodeByHandle(source.toLong()) } ?: continue
                 if (node.isFolder) {
                     folders += node.handle to { subfolder(rootDir, node.name) }
                 } else {
-                    addFile(node, rootDir)
+                    addFile(node, root)
                 }
             }
             while (folders.isNotEmpty()) {
                 ensureActive()
                 if (batch.cancelled) return@withContext
                 val (handle, makeDir) = folders.removeFirst()
-                val localDir = makeDir()
+                val localDir = if (since != null) lazy(makeDir) else lazyOf(makeDir())
                 var offset = 0L
                 while (true) {
                     val page = sdk.read {
@@ -543,7 +549,7 @@ class TransferEngine(
                     }
                     for (child in page) {
                         if (child.isFolder) {
-                            folders += child.handle to { subfolder(localDir, child.name) }
+                            folders += child.handle to { subfolder(localDir.value, child.name) }
                         } else {
                             addFile(child, localDir)
                         }

@@ -34,6 +34,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.util.RepeatModeUtil
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 
@@ -75,6 +76,8 @@ fun PlayerScreen(graph: AppGraph, viewModel: PlayerViewModel, onBack: () -> Unit
                     player = viewModel.player
                     setShowNextButton(true)
                     setShowPreviousButton(true)
+                    // Off moves on through the folder; one repeats the video playing now.
+                    setRepeatToggleModes(RepeatModeUtil.REPEAT_TOGGLE_MODE_ONE)
                     setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
                     setControllerAnimationEnabled(false)
                     setControllerVisibilityListener(

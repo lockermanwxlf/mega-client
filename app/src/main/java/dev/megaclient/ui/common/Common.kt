@@ -32,45 +32,57 @@ import dev.megaclient.util.Storage
  */
 @Composable
 fun rememberDownloader(graph: AppGraph): (handle: Long, name: String) -> Unit {
+    val many = rememberBatchDownloader(graph)
+    return remember(many) { { handle, name -> many(listOf(handle), name, null) } }
+}
+
+/**
+ * Like [rememberDownloader], for several nodes at once (files and folders) downloaded as one
+ * transfer. With modifiedSince (Unix seconds), only files modified since then are downloaded.
+ */
+@Composable
+fun rememberBatchDownloader(graph: AppGraph): (handles: List<Long>, title: String, modifiedSince: Long?) -> Unit {
     val context = LocalContext.current
 
-    fun start(handle: Long, name: String, folder: String) {
-        val cached = graph.originals.cached(handle)
-        if (cached != null) {
+    fun start(handles: List<Long>, title: String, modifiedSince: Long?, folder: String) {
+        val cached = handles.singleOrNull()?.let { graph.originals.cached(it) }
+        if (cached != null && modifiedSince == null) {
             // Already on the device (viewed at full quality): copy it, no transfer quota used.
             graph.scope.launch {
-                val saved = Storage.saveCopy(context, folder, cached, name)
+                val saved = Storage.saveCopy(context, folder, cached, title)
                 withContext(Dispatchers.Main) {
-                    val message = if (saved) "Saved to ${Storage.folderLabel(folder)}" else "Couldn't save $name"
+                    val message = if (saved) "Saved to ${Storage.folderLabel(folder)}" else "Couldn't save $title"
                     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                 }
             }
             return
         }
-        graph.transfers.download(listOf(handle), folder, name)
+        graph.transfers.download(handles, folder, title, modifiedSince)
         Toast.makeText(context, "Downloading to ${Storage.folderLabel(folder)}", Toast.LENGTH_SHORT).show()
     }
 
-    // The item waiting for a download folder to be picked; saved across configuration changes.
-    var pendingHandle by rememberSaveable { mutableStateOf<Long?>(null) }
-    var pendingName by rememberSaveable { mutableStateOf("") }
+    // The download waiting for a folder to be picked; saved across configuration changes.
+    var pendingHandles by rememberSaveable { mutableStateOf<LongArray?>(null) }
+    var pendingTitle by rememberSaveable { mutableStateOf("") }
+    var pendingSince by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-        val handle = pendingHandle
-        pendingHandle = null
-        if (uri == null || handle == null) return@rememberLauncherForActivityResult
+        val handles = pendingHandles
+        pendingHandles = null
+        if (uri == null || handles == null) return@rememberLauncherForActivityResult
         Storage.setDownloadFolder(context, graph.settings, uri)
-        start(handle, pendingName, uri.toString())
+        start(handles.toList(), pendingTitle, pendingSince, uri.toString())
     }
 
     return remember(graph) {
-        { handle, name ->
+        { handles, title, modifiedSince ->
             val folder = Storage.usableDownloadFolder(context, graph.settings)
             if (folder != null) {
-                start(handle, name, folder)
+                start(handles, title, modifiedSince, folder)
             } else {
-                pendingHandle = handle
-                pendingName = name
+                pendingHandles = handles.toLongArray()
+                pendingTitle = title
+                pendingSince = modifiedSince
                 Toast.makeText(context, "Choose a folder for downloads", Toast.LENGTH_SHORT).show()
                 pickFolder.launch(null)
             }

@@ -39,6 +39,8 @@ data class BatchRecord(
     val temporarySources: Boolean = false,
     /** Download only: what to do about files already in the destination (fixed at creation). */
     val existingFiles: ExistingFileAction = ExistingFileAction.SKIP,
+    /** Download only: if set (Unix seconds), files modified before then are left out. */
+    val modifiedSince: Long? = null,
     val phase: BatchPhase = BatchPhase.PREPARING,
     val totalFiles: Long = 0,
     val totalBytes: Long = 0,

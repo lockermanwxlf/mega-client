@@ -112,8 +112,9 @@ class TransferEngine(
     private val localSource: (handle: Long, size: Long) -> LocalSource?,
     private val privateFiles: dev.megaclient.privatefiles.PrivateFiles,
     private val privateDownloader: dev.megaclient.privatefiles.PrivateDownloader,
+    private val crypto: dev.megaclient.crypto.CacheCrypto,
 ) {
-    private val store = BatchStore(File(context.filesDir, "transfers"))
+    private val store = BatchStore(File(context.filesDir, "transfers"), crypto)
     private val active = ConcurrentHashMap<String, ActiveBatch>()
     private val finished = ArrayList<BatchRecord>()
     private val live = ConcurrentHashMap<Int, LiveTransfer>()
@@ -254,9 +255,16 @@ class TransferEngine(
 
     init {
         // Register persisted batches before the SDK resumes its queue, so resumed transfers are
-        // attributed to them. In-flight counts are reconciled once the session is ready.
-        for (record in store.loadAll()) {
-            if (record.phase.isFinished) finished += record else active[record.id] = ActiveBatch(record)
+        // attributed to them. In-flight counts are reconciled once the session is ready. They're
+        // encrypted, so this waits for the key; unconfined, it runs as the session sets the key,
+        // before it starts signing in.
+        scope.launch(Dispatchers.Unconfined) {
+            crypto.awaitKey()
+            for (record in store.loadAll()) {
+                if (record.phase.isFinished) synchronized(finished) { finished += record } else active[record.id] = ActiveBatch(record)
+            }
+            dirty = true
+            pumpSignal.trySend(Unit)
         }
         sdk.addTransferListener(listener)
 
@@ -411,7 +419,7 @@ class TransferEngine(
         var bytes = 0L
 
         fun add(entry: PlanEntry) {
-            out.write(store.json.encodeToString(PlanEntry.serializer(), entry))
+            out.write(store.encodeEntry(entry))
             out.newLine()
             files++
             bytes += entry.size
@@ -688,7 +696,7 @@ class TransferEngine(
         val entries = ArrayList<PlanEntry>(max)
         while (entries.size < max) {
             val line = reader.readLine() ?: break
-            entries += store.json.decodeFromString(PlanEntry.serializer(), line)
+            entries += store.decodeEntry(line)
         }
         if (entries.isEmpty()) return@withContext 0
 

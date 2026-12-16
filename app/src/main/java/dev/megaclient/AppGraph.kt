@@ -67,7 +67,7 @@ class AppGraph(app: Application) {
     val localCopies = LocalCopies(File(app.filesDir, "local-copies.json"), scope)
     val privateFiles = dev.megaclient.privatefiles.PrivateFiles(File(app.filesDir, "private"), session, scope)
     private val privateDownloader = dev.megaclient.privatefiles.PrivateDownloader(sdk, privateFiles)
-    val transfers = TransferEngine(app, sdk, session, settings, scope, localCopies, ::localSource, privateFiles, privateDownloader)
+    val transfers = TransferEngine(app, sdk, session, settings, scope, localCopies, ::localSource, privateFiles, privateDownloader, cacheCrypto)
     val recents = Recents(sdk, session, scope, File(app.filesDir, "recents"), cacheCrypto)
     val notes = NoteToSelf(app, sdk, session, transfers, scope, cacheCrypto)
 

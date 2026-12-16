@@ -1,6 +1,10 @@
 package dev.megaclient.crypto
 
+import android.util.Base64
 import android.util.Log
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -75,6 +79,27 @@ class CacheCrypto(private val storageKey: () -> StateFlow<ByteArray?>) {
         }
     }
 
+    /**
+     * [text] encrypted (AES-GCM, random nonce) as one base64 line, for files written a line at a
+     * time. Throws if the key isn't known.
+     */
+    fun sealLine(text: String): String {
+        val key = key() ?: throw IOException("The cache is locked")
+        val nonce = ByteArray(NONCE).also(random::nextBytes)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+        return Base64.encodeToString(nonce + cipher.doFinal(text.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+    }
+
+    /** A line from [sealLine], decrypted; throws if it can't be. */
+    fun openLine(line: String): String {
+        val key = key() ?: throw IOException("The cache is locked")
+        val bytes = Base64.decode(line, Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, bytes, 0, NONCE))
+        return String(cipher.doFinal(bytes, NONCE, bytes.size - NONCE), Charsets.UTF_8)
+    }
+
     /** A stream of a cached file's contents; throws if it can't be opened. */
     fun open(sealed: SealedFile): InputStream =
         SegmentedFile.open(sealed.file, key() ?: throw IOException("The cache is locked")).stream()
@@ -87,6 +112,8 @@ class CacheCrypto(private val storageKey: () -> StateFlow<ByteArray?>) {
 
     companion object {
         private const val TAG = "CacheCrypto"
+        private const val NONCE = 12
+        private val random = java.security.SecureRandom()
 
         /** Writes [length] bytes of [input] to [file], encrypted segment by segment. */
         fun writeStream(file: File, key: ByteArray, input: InputStream, length: Long, onProgress: (Long) -> Unit = {}) {

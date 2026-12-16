@@ -4,6 +4,7 @@ import dev.megaclient.settings.ExistingFileAction
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import dev.megaclient.crypto.CacheCrypto
 import java.io.File
 
 @Serializable
@@ -71,32 +72,75 @@ data class PlanEntry(
     @SerialName("t") val temporary: Boolean = false,
 )
 
-class BatchStore(private val dir: File) {
+/**
+ * Transfers and their plans, encrypted with [crypto] (names and paths are in them). Records are
+ * whole encrypted files; plans are written a line at a time, each line encrypted on its own.
+ */
+class BatchStore(private val dir: File, private val crypto: CacheCrypto) {
     val json = Json { ignoreUnknownKeys = true }
 
     init {
         dir.mkdirs()
     }
 
-    fun loadAll(): List<BatchRecord> =
-        dir.listFiles { f -> f.name.endsWith(".json") }
-            ?.mapNotNull { runCatching { json.decodeFromString<BatchRecord>(it.readText()) }.getOrNull() }
-            ?.sortedBy { it.createdAt }
-            .orEmpty()
+    /**
+     * Every saved transfer; needs the key. Ones saved unencrypted by an earlier version are
+     * encrypted now; ones that can't be read (another account's) are dropped.
+     */
+    fun loadAll(): List<BatchRecord> {
+        val records = ArrayList<BatchRecord>()
+        for (file in dir.listFiles().orEmpty()) {
+            when {
+                file.name.endsWith(".mcs") -> {
+                    val record = crypto.readText(file)?.let { runCatching { json.decodeFromString<BatchRecord>(it) }.getOrNull() }
+                    if (record != null) records += record else delete(file.name.removeSuffix(".mcs"))
+                }
+                file.name.endsWith(".json") -> {
+                    runCatching { json.decodeFromString<BatchRecord>(file.readText()) }.getOrNull()?.let {
+                        records += it
+                        save(it)
+                        sealPlan(planFile(it.id))
+                    }
+                    file.delete()
+                }
+            }
+        }
+        return records.sortedBy { it.createdAt }
+    }
 
     fun save(record: BatchRecord) {
-        val target = File(dir, "${record.id}.json")
-        val tmp = File(dir, "${record.id}.json.tmp")
-        tmp.writeText(json.encodeToString(record))
-        tmp.renameTo(target)
+        crypto.writeText(File(dir, "${record.id}.mcs"), json.encodeToString(record))
     }
 
     fun delete(id: String) {
+        File(dir, "$id.mcs").delete()
         File(dir, "$id.json").delete()
         planFile(id).delete()
     }
 
     fun planFile(id: String) = File(dir, "$id.plan")
+
+    /** A plan line: an entry, encrypted. */
+    fun encodeEntry(entry: PlanEntry): String = crypto.sealLine(json.encodeToString(PlanEntry.serializer(), entry))
+
+    fun decodeEntry(line: String): PlanEntry = json.decodeFromString(PlanEntry.serializer(), crypto.openLine(line))
+
+    /** Encrypts a plan written unencrypted by an earlier version, line by line. */
+    private fun sealPlan(plan: File) {
+        if (!plan.exists()) return
+        val sealed = File(plan.path + ".sealing")
+        runCatching {
+            sealed.bufferedWriter().use { out ->
+                plan.useLines { lines ->
+                    lines.forEach { line ->
+                        out.write(if (line.startsWith("{")) crypto.sealLine(line) else line)
+                        out.newLine()
+                    }
+                }
+            }
+            sealed.renameTo(plan)
+        }.onFailure { sealed.delete() }
+    }
 
     fun clear() {
         dir.listFiles()?.forEach { it.delete() }

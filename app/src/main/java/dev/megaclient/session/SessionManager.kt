@@ -46,10 +46,18 @@ class SessionManager(
     /** Where the session is kept, encrypted. */
     val vault = SessionVault(prefs)
 
-    /** The session once read or unlocked; only ever in memory. */
+    /** The session and storage key once read or unlocked; only ever in memory. */
     @Volatile
-    var current: String? = null
+    var current: Secrets? = null
         private set
+
+    private val _storageKey = MutableStateFlow<ByteArray?>(null)
+
+    /**
+     * The key for the app's encrypted files: known once the vault is read or unlocked (offline
+     * too), or after signing in, when it's made from the account's master key.
+     */
+    val storageKey: StateFlow<ByteArray?> = _storageKey.asStateFlow()
 
     private val _state = MutableStateFlow<SessionState>(
         if (vault.hasSession) SessionState.Connecting("Signing in", null) else SessionState.SignedOut,
@@ -85,7 +93,9 @@ class SessionManager(
                 null
             }
         }
-        val session = current ?: return
+        val secrets = current ?: return
+        secrets.storageKey?.let { _storageKey.value = it }
+        val session = secrets.session
         if (connectJob?.isActive == true || _state.value == SessionState.Ready) return
         connectJob = scope.launch {
             _state.value = SessionState.Connecting("Signing in", null)
@@ -95,6 +105,7 @@ class SessionManager(
                 } else {
                     sdk.call { fastLogin(session, it) }
                 }
+                ensureStorageKey()
                 loadNodes()
             } catch (e: SdkException) {
                 Log.w(TAG, "Session resume failed", e)
@@ -109,8 +120,8 @@ class SessionManager(
     }
 
     /** The session read after the lock screen; signs in with it if not already. */
-    fun unlocked(session: String) {
-        current = session
+    fun unlocked(secrets: Secrets) {
+        current = secrets
         resume()
     }
 
@@ -144,8 +155,8 @@ class SessionManager(
         }
 
         val session = sdk.read { dumpSession() } ?: return LoginResult.Error("Login failed.")
-        current = session
-        vault.write(session)
+        current = Secrets(session, null)
+        ensureStorageKey()
 
         connectJob = scope.launch {
             try {
@@ -167,11 +178,32 @@ class SessionManager(
         } else {
             sdk.request(start = { createEphemeralAccountPlusPlus("mega-client", "dev", it) }) { it.sessionKey }
         }
-        current = session
-        vault.write(session)
+        current = Secrets(session, null)
+        ensureStorageKey()
         prefs.edit().putBoolean(KEY_EPHEMERAL, true).apply()
         loadNodes()
         return session
+    }
+
+    /**
+     * Makes the storage key from the account's master key (signed in, so the SDK has it) and
+     * saves it with the session. The same account always gives the same key, so files encrypted
+     * with it open again after the saved copy is lost (when the phone's screen lock is removed).
+     */
+    private suspend fun ensureStorageKey() {
+        val secrets = current ?: return
+        var updated = secrets
+        if (secrets.storageKey == null) {
+            val master = runCatching { sdk.read { exportMasterKey() } }.getOrNull()
+            if (master != null) updated = Secrets(secrets.session, storageKeyFrom(master))
+            else Log.w(TAG, "No master key to make the storage key from")
+        }
+        // A new sign-in is saved here too, with its key when there is one.
+        if (updated !== secrets || !vault.hasSession) {
+            current = updated
+            vault.write(updated)
+        }
+        updated.storageKey?.let { _storageKey.value = it }
     }
 
     private suspend fun loadNodes() {
@@ -204,6 +236,7 @@ class SessionManager(
     private fun clearLocalState() {
         vault.clear()
         current = null
+        _storageKey.value = null
         prefs.edit().remove(KEY_EPHEMERAL).apply()
         snapshots.clear()
         snapshots.rootHandle = null
@@ -211,8 +244,16 @@ class SessionManager(
         sdk.resetNodesCurrent()
     }
 
-    private companion object {
-        const val TAG = "SessionManager"
-        const val KEY_EPHEMERAL = "ephemeral"
+    companion object {
+        private const val TAG = "SessionManager"
+
+        /** The local storage key for an account, from its master key as exportMasterKey gives it. */
+        fun storageKeyFrom(masterKey: String): ByteArray {
+            // MEGA's base64 is URL-safe without padding; decode to the 16 key bytes.
+            val bytes = android.util.Base64.decode(masterKey.trim(), android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP)
+            return dev.megaclient.crypto.Hkdf.derive(bytes, "dev.megaclient local storage v1", "dev.megaclient".toByteArray())
+        }
+
+        private const val KEY_EPHEMERAL = "ephemeral"
     }
 }

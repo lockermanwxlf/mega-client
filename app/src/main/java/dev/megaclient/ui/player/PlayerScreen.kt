@@ -44,6 +44,8 @@ fun PlayerScreen(graph: AppGraph, viewModel: PlayerViewModel, onBack: () -> Unit
     val error by viewModel.error.collectAsStateWithLifecycle()
     val current by viewModel.current.collectAsStateWithLifecycle()
     val download = rememberDownloader(graph)
+    val export = dev.megaclient.ui.privatefiles.rememberExporter(graph)
+    val private = viewModel.privateId != null
     // The bar follows the player's own controls: a tap shows both, and both hide together.
     var controlsVisible by remember { mutableStateOf(true) }
     var showInfo by rememberSaveable { mutableStateOf(false) }
@@ -93,8 +95,11 @@ fun PlayerScreen(graph: AppGraph, viewModel: PlayerViewModel, onBack: () -> Unit
             visible = controlsVisible || error != null,
             title = current.second,
             onBack = onBack,
-            onDownload = { download(current.first, current.second) },
-            onInfo = { showInfo = true },
+            onDownload = {
+                val stored = if (private) graph.privateFiles.findByHandle(current.first) else null
+                if (stored != null) export(listOf(stored)) else download(current.first, current.second)
+            },
+            onInfo = if (private) null else ({ showInfo = true }),
         )
         if (showInfo) {
             MediaInfoSheet(details, onDismiss = { showInfo = false }, onOpenFolder = {

@@ -55,6 +55,12 @@ fun StorageSettings(graph: AppGraph) {
     var sizes by remember { mutableStateOf<CacheSizes?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     var editing by remember { mutableStateOf<String?>(null) }
+    var privateBytes by remember { mutableStateOf<Long?>(null) }
+    var confirmDeletePrivate by remember { mutableStateOf(false) }
+    val privateEntries by graph.privateFiles.entries.collectAsStateWithLifecycle()
+    LaunchedEffect(refresh, privateEntries) {
+        privateBytes = withContext(Dispatchers.IO) { graph.privateFiles.bytesUsed() }
+    }
 
     LaunchedEffect(refresh, videoLimit, photoLimit) {
         sizes = withContext(Dispatchers.IO) {
@@ -72,6 +78,32 @@ fun StorageSettings(graph: AppGraph) {
     fun size(bytes: Long?) = bytes?.let { Formatter.formatShortFileSize(context, it) } ?: "…"
 
     SectionTitle("Storage on this device")
+    CacheRow(
+        title = "Private files",
+        detail = "${size(privateBytes)} · ${privateEntries.count { it.complete }} files you saved to private storage, encrypted",
+        onClick = null,
+        onClear = { confirmDeletePrivate = true },
+        clearLabel = "Delete",
+    )
+    if (confirmDeletePrivate) {
+        AlertDialog(
+            onDismissRequest = { confirmDeletePrivate = false },
+            title = { Text("Delete all private files?") },
+            text = {
+                Text(
+                    "Everything saved to private storage on this phone is deleted, including files saved by " +
+                        "other accounts. Your MEGA drive keeps its copies.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDeletePrivate = false
+                    clear { graph.privateFiles.deleteEverything() }
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeletePrivate = false }) { Text("Cancel") } },
+        )
+    }
     CacheRow(
         title = "Video cache",
         detail = "${size(sizes?.video)} of ${size(videoLimit)} · the parts of videos already loaded, " +
@@ -173,7 +205,7 @@ internal fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun CacheRow(title: String, detail: String, onClick: (() -> Unit)?, onClear: () -> Unit) {
+private fun CacheRow(title: String, detail: String, onClick: (() -> Unit)?, onClear: () -> Unit, clearLabel: String = "Clear") {
     Row(
         Modifier
             .fillMaxWidth()
@@ -185,7 +217,7 @@ private fun CacheRow(title: String, detail: String, onClick: (() -> Unit)?, onCl
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        TextButton(onClick = onClear) { Text("Clear") }
+        TextButton(onClick = onClear) { Text(clearLabel) }
     }
 }
 

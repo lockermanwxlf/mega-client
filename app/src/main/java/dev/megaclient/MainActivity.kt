@@ -157,12 +157,19 @@ private object Routes {
     const val FILE = "file/{handle}"
     fun file(handle: Long) = "file/$handle"
 
+    /** Private storage: a folder of it, and its files in the app's viewers. */
+    const val PRIVATE = "private?path={path}"
+    const val PRIVATE_IMAGE = "private-image/{id}"
+    const val PRIVATE_PLAYER = "private-player/{id}"
+    const val PRIVATE_FILE = "private-file/{id}"
+    fun private(path: String) = "private?path=${android.net.Uri.encode(path)}"
+
     fun folder(handle: Long) = "folder/$handle"
     fun player(handle: Long, parent: Long) = "player/$handle/$parent"
     fun image(handle: Long) = "image/$handle"
 
     /** Screens drawn full-screen, without the navigation bar or rail. */
-    val fullScreen = setOf(LOGIN, PLAYER, IMAGE, SETTINGS)
+    val fullScreen = setOf(LOGIN, PLAYER, IMAGE, SETTINGS, PRIVATE_IMAGE, PRIVATE_PLAYER)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -250,8 +257,20 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
         )
     }
 
+    val openPrivate: (dev.megaclient.privatefiles.PrivateEntry) -> Unit = { entry ->
+        val route = when (dev.megaclient.sdk.FileKind.of(entry.name)) {
+            dev.megaclient.sdk.FileKind.IMAGE -> "private-image/${entry.id}"
+            dev.megaclient.sdk.FileKind.VIDEO, dev.megaclient.sdk.FileKind.AUDIO -> "private-player/${entry.id}"
+            else -> "private-file/${entry.id}"
+        }
+        nav.navigate(route)
+    }
+
     // No transitions: a tap or back gesture changes the screen at once. (A fade also left a
     // playing video on top for its duration: the video surface doesn't fade with the screen.)
+    androidx.compose.runtime.CompositionLocalProvider(
+        dev.megaclient.ui.common.LocalOpenPrivateFiles provides { nav.navigate(Routes.private("")) },
+    ) {
     NavHost(
         navController = nav,
         startDestination = start,
@@ -306,6 +325,38 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
         composable(Routes.IMAGE, arguments = listOf(navArgument("handle") { type = NavType.LongType })) { entry ->
             ImageScreen(graph, entry.arguments!!.getLong("handle"), onBack = { nav.popBackStack() }, onOpenFolder = showInDrive)
         }
+        composable(
+            Routes.PRIVATE,
+            arguments = listOf(navArgument("path") { type = NavType.StringType; defaultValue = "" }),
+        ) { entry ->
+            dev.megaclient.ui.privatefiles.PrivateFilesScreen(
+                graph,
+                path = entry.arguments?.getString("path").orEmpty(),
+                onBack = { nav.popBackStack() },
+                onOpenFolder = { nav.navigate(Routes.private(it)) },
+                onOpen = openPrivate,
+            )
+        }
+        composable(Routes.PRIVATE_IMAGE, arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
+            val id = entry.arguments!!.getString("id")!!
+            val handle = graph.privateFiles.byId(id)?.handle ?: 0L
+            ImageScreen(graph, handle, onBack = { nav.popBackStack() }, onOpenFolder = showInDrive, privateId = id)
+        }
+        composable(Routes.PRIVATE_FILE, arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
+            val id = entry.arguments!!.getString("id")!!
+            val handle = graph.privateFiles.byId(id)?.handle ?: 0L
+            FileScreen(graph, handle, onBack = { nav.popBackStack() }, onOpenFolder = showInDrive, privateId = id)
+        }
+        composable(Routes.PRIVATE_PLAYER, arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
+            val id = entry.arguments!!.getString("id")!!
+            val handle = graph.privateFiles.byId(id)?.handle ?: 0L
+            val app = (LocalContext.current.applicationContext as MegaClientApp)
+            val vm: PlayerViewModel = viewModel(factory = viewModelFactory {
+                initializer { PlayerViewModel(app, graph, handle, 0L, privateId = id) }
+            })
+            PlayerScreen(graph, vm, onBack = { nav.popBackStack() }, onOpenFolder = showInDrive)
+        }
+    }
     }
 }
 

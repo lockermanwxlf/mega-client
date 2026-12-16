@@ -32,6 +32,23 @@ import javax.crypto.spec.SecretKeySpec
  *   needs nothing, so a new sign-in can be stored locked without asking first. The session is
  *   encrypted with a random AES key, and that key is encrypted with the public key.
  */
+/**
+ * What the vault keeps: the session, and the key that encrypts the app's own files (derived from
+ * the account's master key, so it can be made again by signing in). Both are sealed together, so
+ * one unlock opens both.
+ */
+class Secrets(val session: String, val storageKey: ByteArray?) {
+    fun encode(): String = if (storageKey == null) session
+    else session + "\n" + Base64.encodeToString(storageKey, Base64.NO_WRAP)
+
+    companion object {
+        fun decode(text: String): Secrets {
+            val parts = text.split('\n', limit = 2)
+            return Secrets(parts[0], parts.getOrNull(1)?.let { Base64.decode(it, Base64.NO_WRAP) })
+        }
+    }
+}
+
 class SessionVault(private val prefs: SharedPreferences) {
     private val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
 
@@ -43,25 +60,25 @@ class SessionVault(private val prefs: SharedPreferences) {
     /** Whether reading the session needs the system prompt first. */
     val needsUnlock: Boolean get() = prefs.contains(KEY_LOCKED)
 
-    /** Stores [session] the way the lock setting says. */
-    fun write(session: String) {
-        if (lockEnabled) writeLocked(session) else writePlain(session)
+    /** Stores [secrets] the way the lock setting says. */
+    fun write(secrets: Secrets) {
+        if (lockEnabled) writeLocked(secrets.encode()) else writePlain(secrets.encode())
     }
 
     /** The session when the lock is off. Sessions saved by older versions as text are encrypted here. */
-    fun readPlain(): String? {
+    fun readPlain(): Secrets? {
         prefs.getString(KEY_LEGACY, null)?.let { legacy ->
-            write(legacy)
+            write(Secrets(legacy, null))
             prefs.edit().remove(KEY_LEGACY).commit()
             if (lockEnabled) return null
-            return legacy
+            return Secrets(legacy, null)
         }
         val blob = prefs.getString(KEY_PLAIN, null)?.let { Base64.decode(it, Base64.NO_WRAP) } ?: return null
         val buffer = ByteBuffer.wrap(blob)
         val iv = ByteArray(buffer.get().toInt()).also(buffer::get)
         val sealed = ByteArray(buffer.remaining()).also(buffer::get)
         val cipher = Cipher.getInstance(AES_GCM).apply { init(Cipher.DECRYPT_MODE, plainKey(), GCMParameterSpec(128, iv)) }
-        return String(cipher.doFinal(sealed), Charsets.UTF_8)
+        return Secrets.decode(String(cipher.doFinal(sealed), Charsets.UTF_8))
     }
 
     /**
@@ -76,7 +93,7 @@ class SessionVault(private val prefs: SharedPreferences) {
     }
 
     /** Decrypts the locked session with a cipher the user has just unlocked. */
-    fun openLocked(unlocked: Cipher): String {
+    fun openLocked(unlocked: Cipher): Secrets {
         val blob = prefs.getString(KEY_LOCKED, null)?.let { Base64.decode(it, Base64.NO_WRAP) }
             ?: throw IllegalStateException("No locked session")
         val buffer = ByteBuffer.wrap(blob)
@@ -85,19 +102,19 @@ class SessionVault(private val prefs: SharedPreferences) {
         val sealed = ByteArray(buffer.remaining()).also(buffer::get)
         val aes = SecretKeySpec(unlocked.doFinal(wrapped), "AES")
         val cipher = Cipher.getInstance(AES_GCM).apply { init(Cipher.DECRYPT_MODE, aes, GCMParameterSpec(128, iv)) }
-        return String(cipher.doFinal(sealed), Charsets.UTF_8)
+        return Secrets.decode(String(cipher.doFinal(sealed), Charsets.UTF_8))
     }
 
-    /** Turns the lock on and stores [session] (if signed in) behind it. */
-    fun enableLock(session: String?) {
+    /** Turns the lock on and stores [secrets] (if signed in) behind it. */
+    fun enableLock(secrets: Secrets?) {
         prefs.edit().putBoolean(KEY_LOCK, true).commit()
-        if (session != null) writeLocked(session)
+        if (secrets != null) writeLocked(secrets.encode())
     }
 
-    /** Turns the lock off and stores [session] (if signed in) under the key that needs no unlocking. */
-    fun disableLock(session: String?) {
+    /** Turns the lock off and stores [secrets] (if signed in) under the key that needs no unlocking. */
+    fun disableLock(secrets: Secrets?) {
         prefs.edit().putBoolean(KEY_LOCK, false).commit()
-        if (session != null) writePlain(session)
+        if (secrets != null) writePlain(secrets.encode())
         prefs.edit().remove(KEY_LOCKED).commit()
         if (keyStore.containsAlias(LOCKED_ALIAS)) keyStore.deleteEntry(LOCKED_ALIAS)
     }

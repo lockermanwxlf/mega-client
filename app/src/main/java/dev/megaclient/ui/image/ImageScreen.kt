@@ -51,13 +51,18 @@ import dev.megaclient.ui.media.MediaInfoSheet
 import dev.megaclient.ui.media.MediaTopBar
 import dev.megaclient.ui.media.loadMediaDetails
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import dev.megaclient.sdk.FileKind
+import dev.megaclient.ui.privatefiles.rememberExporter
+import dev.megaclient.ui.privatefiles.siblingsOf
 import kotlinx.coroutines.launch
 import nz.mega.sdk.MegaApiJava
 import nz.mega.sdk.MegaSearchFilter
 import nz.mega.sdk.MegaSearchPage
 
 /** A photo in the viewer's pager. */
-private data class Photo(val handle: Long, val name: String)
+private data class Photo(val handle: Long, val name: String, val privateId: String? = null)
 
 /**
  * Photos, swiping left and right through the folder's photos in the drive's sort order. Each
@@ -68,10 +73,24 @@ private data class Photo(val handle: Long, val name: String)
  * button loads it otherwise).
  */
 @Composable
-fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder: (Long) -> Unit) {
+fun ImageScreen(
+    graph: AppGraph,
+    handle: Long,
+    onBack: () -> Unit,
+    onOpenFolder: (Long) -> Unit,
+    /** Set to view a photo in private storage, swiping through that folder's photos. */
+    privateId: String? = null,
+) {
     val download = rememberDownloader(graph)
-    var photos by remember(handle) { mutableStateOf(listOf(Photo(handle, ""))) }
-    val pager = rememberPagerState { photos.size }
+    val export = rememberExporter(graph)
+    var photos by remember(handle, privateId) {
+        val entry = privateId?.let(graph.privateFiles::byId)
+        mutableStateOf(
+            if (entry != null) siblingsOf(graph.privateFiles.entries.value, entry, setOf(FileKind.IMAGE)).map { Photo(it.handle, it.name, it.id) }
+            else listOf(Photo(handle, "")),
+        )
+    }
+    val pager = rememberPagerState(initialPage = photos.indexOfFirst { it.privateId == privateId && privateId != null }.coerceAtLeast(0)) { photos.size }
     var chromeVisible by rememberSaveable { mutableStateOf(true) }
     var showInfo by rememberSaveable { mutableStateOf(false) }
     var details by remember { mutableStateOf<MediaDetails?>(null) }
@@ -85,6 +104,7 @@ fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder:
     val prefetchOwner = remember { Any() }
     DisposableEffect(prefetchOwner) { onDispose { graph.previews.drop(prefetchOwner) } }
     LaunchedEffect(photos, pager.currentPage) {
+        if (privateId != null) return@LaunchedEffect
         val page = pager.currentPage
         val near = (1..NEIGHBOURS).flatMap { listOf(page + it, page - it) }
             .mapNotNull { photos.getOrNull(it)?.handle }
@@ -92,6 +112,7 @@ fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder:
     }
 
     LaunchedEffect(handle) {
+        if (privateId != null) return@LaunchedEffect
         graph.session.awaitReady()
         val siblings = runCatching { siblingPhotos(graph, handle) }.getOrNull()
         val index = siblings?.indexOfFirst { it.handle == handle } ?: -1
@@ -121,6 +142,7 @@ fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder:
             PhotoPage(
                 graph = graph,
                 handle = photos[page].handle,
+                privateId = photos[page].privateId,
                 // Only the photo the pager has settled on downloads its original.
                 active = pager.settledPage == page,
                 fullQuality = policy.fullQuality || photos[page].handle in requested,
@@ -133,9 +155,12 @@ fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder:
             visible = chromeVisible,
             title = current.name,
             onBack = onBack,
-            onDownload = { download(current.handle, current.name) },
-            onInfo = { showInfo = true },
-            onFullQuality = if (!policy.fullQuality && current.handle !in requested &&
+            onDownload = {
+                val entry = current.privateId?.let(graph.privateFiles::byId)
+                if (entry != null) export(listOf(entry)) else download(current.handle, current.name)
+            },
+            onInfo = if (privateId == null) ({ showInfo = true }) else null,
+            onFullQuality = if (privateId == null && !policy.fullQuality && current.handle !in requested &&
                 graph.originals.cached(current.handle) == null
             ) {
                 { requested = requested + current.handle }
@@ -154,6 +179,7 @@ fun ImageScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder:
 private fun PhotoPage(
     graph: AppGraph,
     handle: Long,
+    privateId: String?,
     active: Boolean,
     fullQuality: Boolean,
     onTap: () -> Unit,
@@ -162,27 +188,39 @@ private fun PhotoPage(
     val context = LocalContext.current
     var thumbnail by remember(handle) { mutableStateOf(graph.thumbnails.cached(handle)) }
     var preview by remember(handle) { mutableStateOf(graph.previews.cached(handle)) }
-    var original by remember(handle) { mutableStateOf(graph.originals.cached(handle)) }
+    // A File from the originals cache, or the decrypted bytes of a private copy.
+    var original by remember(handle) { mutableStateOf<Any?>(graph.originals.cached(handle)) }
+    // A copy in private storage is the original, with no download.
+    val stored = remember(handle, privateId) {
+        privateId?.let(graph.privateFiles::byId) ?: graph.privateFiles.findByHandle(handle)
+    }
     var progress by remember(handle) { mutableFloatStateOf(0f) }
     var error by remember(handle) { mutableStateOf<String?>(null) }
     var drawn by remember(handle) { mutableStateOf(false) }
     var previewDrawn by remember(handle) { mutableStateOf(false) }
     var attempt by remember(handle) { mutableIntStateOf(0) }
 
+    LaunchedEffect(stored) {
+        if (stored == null || original != null) return@LaunchedEffect
+        runCatching { withContext(Dispatchers.IO) { graph.privateFiles.reader(stored).use { it.readAll() } } }
+            .onSuccess { original = it }
+            .onFailure { e -> if (e is CancellationException) throw e else error = "Couldn't open the private copy: ${e.message}" }
+    }
+
     LaunchedEffect(handle) {
-        if (thumbnail != null || preview != null || original != null) return@LaunchedEffect
+        if (stored != null || thumbnail != null || preview != null || original != null) return@LaunchedEffect
         graph.session.awaitReady()
         thumbnail = runCatching { graph.thumbnails.get(handle) }.getOrNull()
     }
     // The photo on screen jumps the preview queue.
     LaunchedEffect(handle, active) {
-        if (preview != null || original != null) return@LaunchedEffect
+        if (stored != null || preview != null || original != null) return@LaunchedEffect
         graph.session.awaitReady()
         preview = graph.previews.get(handle, if (active) PreviewQueue.NOW else PreviewQueue.NEAR)
     }
     // Leaving the photo before its original arrives cancels the download.
     LaunchedEffect(handle, active, fullQuality, attempt) {
-        if (!active || !fullQuality || original != null) return@LaunchedEffect
+        if (stored != null || !active || !fullQuality || original != null) return@LaunchedEffect
         error = null
         graph.session.awaitReady()
         runCatching { graph.originals.get(handle) { progress = it } }

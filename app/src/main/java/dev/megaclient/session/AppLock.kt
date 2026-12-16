@@ -29,8 +29,8 @@ class AppLock(private val session: SessionManager, private val settings: Setting
     }
 
     /** The lock screen read the session; signs in with it if needed and shows the app. */
-    fun unlocked(sessionKey: String) {
-        session.unlocked(sessionKey)
+    fun unlocked(secrets: Secrets) {
+        session.unlocked(secrets)
         _locked.value = false
     }
 

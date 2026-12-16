@@ -22,7 +22,7 @@ sealed interface PromptResult {
 }
 
 sealed interface UnlockResult {
-    data class Unlocked(val session: String) : UnlockResult
+    data class Unlocked(val secrets: dev.megaclient.session.Secrets) : UnlockResult
     data object Cancelled : UnlockResult
     data class Failed(val message: String) : UnlockResult
 

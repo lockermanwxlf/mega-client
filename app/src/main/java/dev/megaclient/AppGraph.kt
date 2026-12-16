@@ -63,7 +63,9 @@ class AppGraph(app: Application) {
     val videoCache by lazy { VideoCache(app, File(app.cacheDir, "video"), settings.videoCacheLimit.value) }
     val updater = Updater(app, settings, scope)
     val localCopies = LocalCopies(File(app.filesDir, "local-copies.json"), scope)
-    val transfers = TransferEngine(app, sdk, session, settings, scope, localCopies, ::localSource)
+    val privateFiles = dev.megaclient.privatefiles.PrivateFiles(File(app.filesDir, "private"), session, scope)
+    private val privateDownloader = dev.megaclient.privatefiles.PrivateDownloader(sdk, privateFiles)
+    val transfers = TransferEngine(app, sdk, session, settings, scope, localCopies, ::localSource, privateFiles, privateDownloader)
     val recents = Recents(sdk, session, scope, File(app.filesDir, "recents"))
     val notes = NoteToSelf(app, sdk, session, transfers, scope)
 
@@ -86,6 +88,9 @@ class AppGraph(app: Application) {
      * again: an opened photo or text file, an earlier download, or what was streamed of a video.
      */
     private fun localSource(handle: Long, size: Long): LocalSource? {
+        privateFiles.find(handle, size)?.let { entry ->
+            return LocalSource(size) { privateFiles.reader(entry).stream() }
+        }
         originals.cached(handle)?.takeIf { it.length() == size }?.let { file ->
             return LocalSource(size) { file.inputStream() }
         }
@@ -107,6 +112,7 @@ class AppGraph(app: Application) {
     /** The downloaded copy of a video or song, for the player; null if there's none. Does I/O. */
     fun downloadedCopy(handle: Long): android.net.Uri? {
         val size = sdk.api.getNodeByHandle(handle)?.size ?: return null
+        privateFiles.find(handle, size)?.let { return dev.megaclient.privatefiles.PrivateDataSource.uriFor(it.id) }
         return localCopies.playable(handle, size)
     }
 

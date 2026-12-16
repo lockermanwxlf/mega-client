@@ -92,9 +92,18 @@ private sealed interface Body {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FileScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder: (Long) -> Unit) {
+fun FileScreen(
+    graph: AppGraph,
+    handle: Long,
+    onBack: () -> Unit,
+    onOpenFolder: (Long) -> Unit,
+    /** Set to show a file from private storage; it's read from there, with no connection needed. */
+    privateId: String? = null,
+) {
     val context = LocalContext.current
     val download = rememberDownloader(graph)
+    val export = dev.megaclient.ui.privatefiles.rememberExporter(graph)
+    val privateEntry = remember(privateId) { privateId?.let(graph.privateFiles::byId) }
     var name by remember { mutableStateOf("") }
     var size by remember { mutableStateOf(0L) }
     var body by remember { mutableStateOf<Body>(Body.Loading) }
@@ -106,6 +115,18 @@ fun FileScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder: 
     var details by remember { mutableStateOf<MediaDetails?>(null) }
 
     LaunchedEffect(handle, textRequested, attempt) {
+        if (privateEntry != null) {
+            name = privateEntry.name
+            size = privateEntry.size
+            body = when {
+                size == 0L -> Body.Text(listOf("This file is empty."), truncated = false)
+                FileType.of(name) == FileType.Binary -> Body.Icon(canShowText = false)
+                // Reading a private copy costs nothing, so any text file is shown.
+                else -> runCatching { readText(graph.privateFiles.reader(privateEntry).stream(), size) }
+                    .getOrElse { Body.Failed("Couldn't open the private copy: ${it.message}") } ?: Body.Icon(canShowText = false)
+            }
+            return@LaunchedEffect
+        }
         graph.session.awaitReady()
         val node = graph.sdk.read { getNodeByHandle(handle)?.let { it.name.orEmpty() to it.size } }
         if (node == null) {
@@ -116,10 +137,13 @@ fun FileScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder: 
         size = node.second
         val type = FileType.of(name)
         val cached = graph.originals.cached(handle)
+        val stored = graph.privateFiles.find(handle, size)
         body = when {
             size == 0L -> Body.Text(listOf("This file is empty."), truncated = false)
             // Already on the device: reading it costs nothing.
             cached != null && type != FileType.Binary -> readText(cached) ?: Body.Icon(canShowText = false)
+            stored != null && type != FileType.Binary ->
+                readText(graph.privateFiles.reader(stored).stream(), size) ?: Body.Icon(canShowText = false)
             type == FileType.Text && (size <= AUTO_TEXT_BYTES || textRequested) -> load(graph, handle) { progress = it }
             type == FileType.Text -> Body.Icon(canShowText = size <= MAX_TEXT_BYTES)
             // Unknown types are only checked when small enough to cost nothing worth noticing.
@@ -128,7 +152,11 @@ fun FileScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder: 
         }
     }
     LaunchedEffect(showInfo) {
-        if (showInfo) details = loadMediaDetails(graph, handle)
+        if (showInfo && privateEntry == null) details = loadMediaDetails(graph, handle)
+    }
+
+    fun save() {
+        if (privateEntry != null) export(listOf(privateEntry)) else download(handle, name)
     }
 
     Scaffold(
@@ -139,10 +167,10 @@ fun FileScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder: 
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 },
                 actions = {
-                    IconButton(onClick = { download(handle, name) }, enabled = name.isNotEmpty()) {
-                        Icon(Icons.Outlined.Download, "Download")
+                    IconButton(onClick = { save() }, enabled = name.isNotEmpty()) {
+                        Icon(Icons.Outlined.Download, if (privateEntry != null) "Save to phone folder" else "Download")
                     }
-                    IconButton(onClick = { showInfo = true }) { Icon(Icons.Outlined.Info, "Info") }
+                    if (privateEntry == null) IconButton(onClick = { showInfo = true }) { Icon(Icons.Outlined.Info, "Info") }
                 },
             )
         },
@@ -166,14 +194,14 @@ fun FileScreen(graph: AppGraph, handle: Long, onBack: () -> Unit, onOpenFolder: 
                         "Show text (${Formatter.formatShortFileSize(context, size)})"
                     } else null,
                     onShowText = { textRequested = true },
-                    onDownload = { download(handle, name) },
+                    onDownload = ::save,
                 )
                 is Body.Failed -> TypeCard(
                     name = name,
                     detail = b.message,
                     textButton = "Retry",
                     onShowText = { attempt++ },
-                    onDownload = { download(handle, name) },
+                    onDownload = ::save,
                 )
             }
         }
@@ -267,9 +295,12 @@ private suspend fun load(graph: AppGraph, handle: Long, onProgress: (Float) -> U
 }
 
 /** The file's text, or null if it doesn't look like text. */
-private suspend fun readText(file: File): Body.Text? = withContext(Dispatchers.IO) {
-    val bytes = file.inputStream().use { input ->
-        val buffer = ByteArray(minOf(file.length(), MAX_TEXT_BYTES).toInt())
+private suspend fun readText(file: File): Body.Text? = readText(file.inputStream(), file.length())
+
+/** The text of [input] ([length] bytes), or null if it doesn't look like text. Closes [input]. */
+private suspend fun readText(input: java.io.InputStream, length: Long): Body.Text? = withContext(Dispatchers.IO) {
+    val bytes = input.use { input ->
+        val buffer = ByteArray(minOf(length, MAX_TEXT_BYTES).toInt())
         var read = 0
         while (read < buffer.size) {
             val n = input.read(buffer, read, buffer.size - read)
@@ -280,7 +311,7 @@ private suspend fun readText(file: File): Body.Text? = withContext(Dispatchers.I
     }
     if (!looksLikeText(bytes)) return@withContext null
     val text = bytes.decodeToString().removePrefix("﻿")
-    Body.Text(text.lines().let { if (it.lastOrNull()?.isEmpty() == true) it.dropLast(1) else it }, file.length() > MAX_TEXT_BYTES)
+    Body.Text(text.lines().let { if (it.lastOrNull()?.isEmpty() == true) it.dropLast(1) else it }, length > MAX_TEXT_BYTES)
 }
 
 /** No NUL bytes, and almost every character decodes as printable UTF-8. */

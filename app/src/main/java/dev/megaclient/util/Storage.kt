@@ -59,6 +59,20 @@ object Storage {
      * Copies [file] into the download folder [treeUri] as [name] (the folder renames it if the
      * name is taken). Returns false if the folder can't be written.
      */
+    /** Writes [input] as a new file named [name] in the folder [treeUri]. Closes [input]. */
+    fun saveStream(context: Context, treeUri: String, input: java.io.InputStream, name: String): Boolean = runCatching {
+        input.use { source ->
+            val tree = Uri.parse(treeUri)
+            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            val mime = android.webkit.MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
+            val target = DocumentsContract.createDocument(context.contentResolver, parent, mime, name)
+                ?: return@runCatching false
+            context.contentResolver.openOutputStream(target)!!.use { out -> source.copyTo(out, 256 * 1024) }
+            true
+        }
+    }.getOrDefault(false)
+
     fun saveCopy(context: Context, treeUri: String, file: java.io.File, name: String): Boolean = runCatching {
         val tree = Uri.parse(treeUri)
         val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))

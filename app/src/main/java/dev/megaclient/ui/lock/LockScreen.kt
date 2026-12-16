@@ -48,7 +48,7 @@ fun LockScreen(lock: AppLock, vault: SessionVault) {
         prompting = true
         scope.launch {
             when (val result = activity.unlockSession(vault, "Unlock MEGA client", null)) {
-                is UnlockResult.Unlocked -> lock.unlocked(result.session)
+                is UnlockResult.Unlocked -> lock.unlocked(result.secrets)
                 UnlockResult.Cancelled -> message = null
                 is UnlockResult.Failed -> message = result.message
                 UnlockResult.KeyLost -> keyLost = true

@@ -80,7 +80,7 @@ fun SecuritySettings(graph: AppGraph) {
                     // Turning it off needs the lock opened, the same as opening the app.
                     when (val result = activity.unlockSession(vault, "Turn off app lock", "Confirm it's you")) {
                         is UnlockResult.Unlocked -> {
-                            withContext(Dispatchers.IO) { vault.disableLock(result.session) }
+                            withContext(Dispatchers.IO) { vault.disableLock(result.secrets) }
                             enabled = false
                         }
                         is UnlockResult.Failed -> toast(result.message)

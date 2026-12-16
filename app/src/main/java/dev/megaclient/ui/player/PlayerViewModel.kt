@@ -35,6 +35,8 @@ class PlayerViewModel(
     private val graph: AppGraph,
     private val handle: Long,
     private val parentHandle: Long,
+    /** Set to play from private storage: that file, then the others in its folder. No connection needed. */
+    val privateId: String? = null,
 ) : ViewModel() {
 
     private val _error = MutableStateFlow<String?>(null)
@@ -47,7 +49,7 @@ class PlayerViewModel(
     private val queueToken = MegaCancelToken.createInstance()
 
     val player: ExoPlayer = ExoPlayer.Builder(app)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(graph.videoCache.dataSourceFactory(app, graph.sdk, graph::downloadedCopy)))
+        .setMediaSourceFactory(DefaultMediaSourceFactory(graph.videoCache.dataSourceFactory(app, graph.sdk, graph.privateFiles, graph::downloadedCopy)))
         .build()
         .apply {
             // The loop button's state carries over from the last video played.
@@ -72,7 +74,7 @@ class PlayerViewModel(
         }
 
     init {
-        viewModelScope.launch {
+        if (privateId != null) playPrivate(privateId) else viewModelScope.launch {
             graph.session.awaitReady()
             val name = graph.sdk.read { getNodeByHandle(handle)?.name } ?: ""
             _current.value = handle to name
@@ -81,6 +83,26 @@ class PlayerViewModel(
             player.play()
             buildQueue(FileKind.of(name))
         }
+    }
+
+    private fun playPrivate(id: String) {
+        val entry = graph.privateFiles.byId(id) ?: run {
+            _error.value = "This file is no longer in private storage"
+            return
+        }
+        val queue = dev.megaclient.ui.privatefiles.siblingsOf(graph.privateFiles.entries.value, entry, setOf(FileKind.VIDEO, FileKind.AUDIO))
+            .ifEmpty { listOf(entry) }
+        val items = queue.map {
+            MediaItem.Builder()
+                .setUri(dev.megaclient.privatefiles.PrivateDataSource.uriFor(it.id))
+                .setMediaId(it.handle.toString())
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(it.name).build())
+                .build()
+        }
+        _current.value = entry.handle to entry.name
+        player.setMediaItems(items, queue.indexOfFirst { it.id == id }.coerceAtLeast(0), 0)
+        player.prepare()
+        player.play()
     }
 
     /** After an error, tries the current item again from where it stopped. */

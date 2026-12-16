@@ -33,15 +33,16 @@ import dev.megaclient.util.Storage
 @Composable
 fun rememberDownloader(graph: AppGraph): (handle: Long, name: String) -> Unit {
     val many = rememberBatchDownloader(graph)
-    return remember(many) { { handle, name -> many(listOf(handle), name, null) } }
+    return remember(many) { { handle, name -> many(listOf(handle), name, null, null) } }
 }
 
 /**
  * Like [rememberDownloader], for several nodes at once (files and folders) downloaded as one
  * transfer. With modifiedSince (Unix seconds), only files modified since then are downloaded.
+ * toPrivate picks private storage or a phone folder; null follows the setting.
  */
 @Composable
-fun rememberBatchDownloader(graph: AppGraph): (handles: List<Long>, title: String, modifiedSince: Long?) -> Unit {
+fun rememberBatchDownloader(graph: AppGraph): (handles: List<Long>, title: String, modifiedSince: Long?, toPrivate: Boolean?) -> Unit {
     val context = LocalContext.current
 
     fun start(handles: List<Long>, title: String, modifiedSince: Long?, folder: String) {
@@ -75,7 +76,16 @@ fun rememberBatchDownloader(graph: AppGraph): (handles: List<Long>, title: Strin
     }
 
     return remember(graph) {
-        { handles, title, modifiedSince ->
+        download@{ handles, title, modifiedSince, toPrivate ->
+            if (toPrivate ?: graph.settings.downloadToPrivate.value) {
+                if (graph.privateFiles.available.value) {
+                    graph.transfers.download(handles, dev.megaclient.transfers.TransferEngine.PRIVATE_TARGET, title, modifiedSince)
+                    Toast.makeText(context, "Saving to private storage", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Private storage opens once you're signed in", Toast.LENGTH_SHORT).show()
+                }
+                return@download
+            }
             val folder = Storage.usableDownloadFolder(context, graph.settings)
             if (folder != null) {
                 start(handles, title, modifiedSince, folder)
@@ -90,10 +100,14 @@ fun rememberBatchDownloader(graph: AppGraph): (handles: List<Long>, title: Strin
     }
 }
 
+/** Opens the private files screen; provided by the navigation host. */
+val LocalOpenPrivateFiles = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { {} }
+
 /** The ⋮ menu shared by the main screens: update check, settings, sign out. */
 @Composable
 fun AppOverflowMenu(graph: AppGraph, onOpenSettings: () -> Unit, onSignOut: () -> Unit) {
     var open by remember { mutableStateOf(false) }
+    val openPrivateFiles = LocalOpenPrivateFiles.current
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Default.MoreVert, "More") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -103,6 +117,10 @@ fun AppOverflowMenu(graph: AppGraph, onOpenSettings: () -> Unit, onSignOut: () -
                     graph.updater.check()
                 })
             }
+            DropdownMenuItem(text = { Text("Private files") }, onClick = {
+                open = false
+                openPrivateFiles()
+            })
             DropdownMenuItem(text = { Text("Settings") }, onClick = {
                 open = false
                 onOpenSettings()

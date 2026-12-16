@@ -110,6 +110,8 @@ class TransferEngine(
     private val copies: LocalCopies,
     /** Bytes of a file already on the device, if any are worth reusing. Does I/O. */
     private val localSource: (handle: Long, size: Long) -> LocalSource?,
+    private val privateFiles: dev.megaclient.privatefiles.PrivateFiles,
+    private val privateDownloader: dev.megaclient.privatefiles.PrivateDownloader,
 ) {
     private val store = BatchStore(File(context.filesDir, "transfers"))
     private val active = ConcurrentHashMap<String, ActiveBatch>()
@@ -487,6 +489,10 @@ class TransferEngine(
 
     private suspend fun prepareDownload(batch: ActiveBatch) = withContext(Dispatchers.IO) {
         val record = batch.record
+        if (record.target == PRIVATE_TARGET) {
+            preparePrivateDownload(batch)
+            return@withContext
+        }
         // The target is the folder the user picked (a content:// tree URI), or a plain path.
         if (FileWrapper.isPath(record.target)) File(record.target).mkdirs()
         val rootDir = FileWrapper.getFromUri(record.target)?.takeIf { it.isFolder() }
@@ -574,6 +580,67 @@ class TransferEngine(
         )
     }
 
+    /**
+     * Like [prepareDownload], for private storage: plan entries name the folder path inside it
+     * ("private:a/b"). Files already stored there are skipped.
+     */
+    private suspend fun preparePrivateDownload(batch: ActiveBatch) = withContext(Dispatchers.IO) {
+        if (!privateFiles.available.value) throw IOException("Private storage isn't ready yet. Try again once you're signed in.")
+        val record = batch.record
+        val plan = PlanWriter(store.planFile(record.id), store)
+        val since = record.modifiedSince
+        var skippedFiles = 0L
+        var skippedBytes = 0L
+
+        fun addFile(node: MegaNode, path: String) {
+            if (since != null && node.modificationTime < since) return
+            if (privateFiles.find(node.handle, node.size) != null) {
+                skippedFiles++
+                skippedBytes += node.size
+                return
+            }
+            plan.add(PlanEntry(node.handle.toString(), PRIVATE_TARGET + path, node.size))
+        }
+
+        try {
+            val folders = ArrayDeque<Pair<Long, String>>()
+            for (source in record.sources) {
+                val node = sdk.read { getNodeByHandle(source.toLong()) } ?: continue
+                if (node.isFolder) folders += node.handle to safeName(node.name) else addFile(node, "")
+            }
+            while (folders.isNotEmpty()) {
+                ensureActive()
+                if (batch.cancelled) return@withContext
+                val (handle, path) = folders.removeFirst()
+                var offset = 0L
+                while (true) {
+                    val page = sdk.read {
+                        val filter = MegaSearchFilter.createInstance().apply { byLocationHandle(handle) }
+                        getChildren(filter, MegaApiJava.ORDER_DEFAULT_ASC, null, MegaSearchPage.createInstance(offset, LIST_PAGE))
+                    }
+                    for (child in page) {
+                        if (child.isFolder) folders += child.handle to "$path/${safeName(child.name)}" else addFile(child, path)
+                    }
+                    if (page.size < LIST_PAGE) break
+                    offset += LIST_PAGE
+                }
+                batch.detail = buildString {
+                    append("Scanning · ${plan.files} files to download")
+                    if (skippedFiles > 0) append(" · $skippedFiles already saved")
+                }
+                dirty = true
+            }
+        } finally {
+            plan.close()
+        }
+        batch.record = batch.record.copy(
+            totalFiles = plan.files,
+            totalBytes = plan.bytes,
+            skippedFiles = skippedFiles,
+            skippedBytes = skippedBytes,
+        )
+    }
+
     // ---- Feeding the SDK --------------------------------------------------------------------
 
     private suspend fun pumpLoop() {
@@ -644,6 +711,8 @@ class TransferEngine(
                     setIsSourceTemporary(entry.temporary)
                 }
                 api.startUpload(entry.src, node, batch.token, options)
+            } else if (entry.dst.startsWith(PRIVATE_TARGET)) {
+                privateJob(batch, entry, node)
             } else {
                 val local = runCatching { localSource(node.handle, node.size) }.getOrNull()
                 if (local != null) {
@@ -681,6 +750,16 @@ class TransferEngine(
     private suspend fun resumeLocal(batch: ActiveBatch) {
         for (entry in batch.local.values.toList()) {
             val node = sdk.read { getNodeByHandle(entry.src.toLong()) }
+            if (entry.dst.startsWith(PRIVATE_TARGET)) {
+                if (node != null) {
+                    privateJob(batch, entry, node)
+                } else {
+                    batch.local.remove(entry.src)
+                    batch.inFlight.updateAndGet { (it - 1).coerceAtLeast(0) }
+                    batch.failed.incrementAndGet()
+                }
+                continue
+            }
             val source = node?.let { runCatching { localSource(it.handle, it.size) }.getOrNull() }
             when {
                 node == null -> {
@@ -781,6 +860,60 @@ class TransferEngine(
             return true
         } finally {
             if (!saved) temp.deleteFile()
+        }
+    }
+
+    /**
+     * Downloads into private storage, encrypted as it arrives (see PrivateDownloader). Bytes
+     * already on the device are used instead of fetched. The caller has counted it in flight.
+     */
+    private fun privateJob(batch: ActiveBatch, entry: PlanEntry, node: MegaNode) {
+        batch.local[entry.src] = entry
+        val tag = localTags.decrementAndGet()
+        val name = node.name ?: ""
+        val size = node.size
+        val handle = node.handle
+        val modified = node.modificationTime
+        scope.launch(Dispatchers.IO) {
+            var ok = false
+            try {
+                localCopying.withPermit {
+                    val stored = privateFiles.begin(handle, name, size, modified, entry.dst.removePrefix(PRIVATE_TARGET))
+                    val source = runCatching { localSource(handle, size) }.getOrNull()
+                    val started = System.currentTimeMillis()
+                    var shown = 0L
+                    ok = privateDownloader.download(stored, source, object : dev.megaclient.privatefiles.PrivateDownloader.Control {
+                        override val cancelled get() = batch.cancelled
+                        override val paused get() = this@TransferEngine.paused
+                        override fun progress(doneBytes: Long) {
+                            val now = System.currentTimeMillis()
+                            if (now - shown < LIVE_UPDATE_MS && doneBytes < size) return
+                            shown = now
+                            val elapsed = (now - started).coerceAtLeast(1)
+                            live[tag] = LiveTransfer(batch.record.id, name, false, doneBytes, size, doneBytes * 1000 / elapsed)
+                            batch.lastEventAt = now
+                            dirty = true
+                        }
+                    })
+                    // A cancelled download leaves nothing behind.
+                    if (!ok && batch.cancelled) privateFiles.delete(listOf(stored.id))
+                }
+            } catch (e: Exception) {
+                if (!batch.cancelled) Log.w(TAG, "Private download failed: $name", e)
+            } finally {
+                live.remove(tag)
+                batch.local.remove(entry.src)
+                batch.lastEventAt = System.currentTimeMillis()
+                batch.inFlight.updateAndGet { (it - 1).coerceAtLeast(0) }
+                if (ok) {
+                    batch.completed.incrementAndGet()
+                    batch.completedBytes.addAndGet(size)
+                } else if (!batch.cancelled) {
+                    batch.failed.incrementAndGet()
+                }
+                dirty = true
+                pumpSignal.trySend(Unit)
+            }
         }
     }
 
@@ -895,6 +1028,9 @@ class TransferEngine(
         private const val TAG = "TransferEngine"
         private const val APP_DATA_PREFIX = "mc:"
 
+        /** A download's target for private storage instead of a folder on the phone. */
+        const val PRIVATE_TARGET = "private:"
+
         /** Unfinished SDK transfers allowed at once across all batches. */
         const val MAX_IN_FLIGHT = 300
         private const val CHUNK = 100
@@ -906,7 +1042,7 @@ class TransferEngine(
         private const val STALL_RECONCILE_MS = 15_000L
         private const val MAX_HISTORY = 50
         private const val MAX_LIVE_SHOWN = 20
-        private const val LOCAL_COPY_CONCURRENCY = 2
+        private const val LOCAL_COPY_CONCURRENCY = 3
         private const val COPY_BUFFER = 256 * 1024
         private const val LIVE_UPDATE_MS = 250L
         private const val PAUSE_POLL_MS = 500L

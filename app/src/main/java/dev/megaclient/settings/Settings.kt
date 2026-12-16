@@ -147,6 +147,16 @@ class Settings(context: Context) {
         _folderDownload.value = choice
     }
 
+    private val _downloadToPrivate = MutableStateFlow(prefs.getBoolean(KEY_DOWNLOAD_TO_PRIVATE, false))
+
+    /** Whether Download saves into the app's encrypted private storage instead of a phone folder. */
+    val downloadToPrivate: StateFlow<Boolean> = _downloadToPrivate.asStateFlow()
+
+    fun setDownloadToPrivate(private: Boolean) {
+        prefs.edit().putBoolean(KEY_DOWNLOAD_TO_PRIVATE, private).apply()
+        _downloadToPrivate.value = private
+    }
+
     private val _lockAfter = MutableStateFlow(prefs.getLong(KEY_LOCK_AFTER, 0L))
 
     /** With the app lock on: how long the app can be out of view before it locks again, in ms. */
@@ -227,6 +237,7 @@ class Settings(context: Context) {
         const val KEY_FOLDER_DOWNLOAD = "folder_download"
         const val KEY_LOOP_VIDEO = "loop_video"
         const val KEY_LOCK_AFTER = "lock_after"
+        const val KEY_DOWNLOAD_TO_PRIVATE = "download_to_private"
         const val KEY_SORT_FIELD = "sort_field"
         const val KEY_SORT_DESCENDING = "sort_descending"
         const val KEY_INCLUDE_PREVIEWS = "update_include_previews"

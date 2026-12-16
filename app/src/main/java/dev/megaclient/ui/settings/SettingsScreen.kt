@@ -48,6 +48,7 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
     val existingFiles by settings.existingFiles.collectAsStateWithLifecycle()
     val downloadFolder by settings.downloadFolder.collectAsStateWithLifecycle()
     val includePreviews by settings.includePreviews.collectAsStateWithLifecycle()
+    val downloadToPrivate by settings.downloadToPrivate.collectAsStateWithLifecycle()
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) Storage.setDownloadFolder(context, settings, uri)
     }
@@ -87,6 +88,26 @@ fun SettingsScreen(graph: AppGraph, onBack: () -> Unit) {
                 TextButton(onClick = { pickFolder.launch(downloadFolder?.let(Uri::parse)) }) {
                     Text(if (downloadFolder == null) "Choose" else "Change")
                 }
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .toggleable(value = downloadToPrivate, onValueChange = settings::setDownloadToPrivate, role = Role.Switch)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Save downloads in private storage", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "The Download button in the photo, video and file viewers keeps an encrypted copy inside the " +
+                            "app instead of saving to the folder above. Find them in ⋮ → Private files. In Drive, " +
+                            "selected items have a button for each.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.size(16.dp))
+                Switch(checked = downloadToPrivate, onCheckedChange = null)
             }
             Text(
                 "When a file is already in the download folder",

@@ -42,14 +42,20 @@ class VideoCache(context: Context, dir: File, maxBytes: Long) {
      * Reads `mega://` URIs through the cache, streaming from MEGA what isn't cached. A file that
      * was downloaded to the device ([downloaded] gives its URI) is played from there instead.
      */
-    fun dataSourceFactory(context: Context, sdk: SdkGateway, downloaded: (handle: Long) -> Uri?): DataSource.Factory {
+    fun dataSourceFactory(
+        context: Context,
+        sdk: SdkGateway,
+        privateFiles: dev.megaclient.privatefiles.PrivateFiles,
+        downloaded: (handle: Long) -> Uri?,
+    ): DataSource.Factory {
         val streamed = CacheDataSource.Factory()
             .setCache(cache)
             .setUpstreamDataSourceFactory(MegaStreamDataSource.Factory(sdk) { uri, segments -> keep(uri, segments) })
             // A broken cache shouldn't stop playback: fall back to streaming.
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         // content:// and file:// go to the platform; anything else (mega://) to [streamed].
-        val any = DefaultDataSource.Factory(context, streamed)
+        // mcprivate:// is decrypted from private storage.
+        val any = dev.megaclient.privatefiles.PrivateRoutingDataSource.Factory(privateFiles, DefaultDataSource.Factory(context, streamed))
         // Runs on the loader thread when a file is opened, so the lookup's I/O is fine there.
         return ResolvingDataSource.Factory(any) { spec ->
             val local = MegaStreamDataSource.handleOf(spec.uri)?.let(downloaded)

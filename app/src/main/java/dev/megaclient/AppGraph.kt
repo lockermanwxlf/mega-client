@@ -67,6 +67,7 @@ class AppGraph(app: Application) {
     val localCopies = LocalCopies(File(app.filesDir, "local-copies.json"), scope)
     val privateFiles = dev.megaclient.privatefiles.PrivateFiles(File(app.filesDir, "private"), session, scope)
     private val privateSink = dev.megaclient.privatefiles.PrivateSink(privateFiles)
+    val privateMedia = dev.megaclient.privatefiles.PrivateMedia(privateFiles, scope)
     val transfers = TransferEngine(app, sdk, session, settings, scope, localCopies, ::localSource, privateFiles, privateSink, cacheCrypto)
     val recents = Recents(sdk, session, scope, File(app.filesDir, "recents"), cacheCrypto)
     val notes = NoteToSelf(app, sdk, session, transfers, scope, cacheCrypto)
@@ -163,6 +164,8 @@ class MegaClientApp : Application(), coil.ImageLoaderFactory {
             add(dev.megaclient.crypto.SealedFileFetcher.Key())
             add(dev.megaclient.privatefiles.PrivateImageFetcher.Factory(graph.privateFiles))
             add(dev.megaclient.privatefiles.PrivateImageFetcher.Key())
+            add(dev.megaclient.privatefiles.PrivateFrameFetcher.Factory(graph.privateFiles, graph.privateMedia))
+            add(dev.megaclient.privatefiles.PrivateFrameFetcher.Key())
         }
         .build()
 }

@@ -30,6 +30,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,14 +86,22 @@ fun NodeIcon(row: NodeRow, thumbnails: NodeAttributeLoader, selected: Boolean = 
     FileListIcon(row.name, row.isFolder, image, selected)
 }
 
-/** A square tile for a grid: [image] filling it, or the file's icon on a plain background. */
+/** A tile for a grid: [image] filling it, or the file's icon on a plain background (also if [image] can't be shown). */
 @Composable
 fun MediaTile(name: String, image: Any?, modifier: Modifier = Modifier.fillMaxSize()) {
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-        if (image != null) {
-            AsyncImage(model = image, contentDescription = name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        } else {
+        var failed by remember(image) { mutableStateOf(false) }
+        if (image == null || failed) {
             Icon(fileIcon(name), name, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (image != null && !failed) {
+            AsyncImage(
+                model = image,
+                contentDescription = name,
+                contentScale = ContentScale.Crop,
+                onError = { failed = true },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 }

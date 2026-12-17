@@ -43,3 +43,34 @@ class PrivateImageFetcher(
         override fun key(data: PrivateImage, options: Options): String = "private:${data.id}"
     }
 }
+
+/** A stored video's first frame, for Coil (see [PrivateMedia.frame]). */
+data class PrivateVideoFrame(val id: String)
+
+/** Lets Coil show [PrivateVideoFrame]s. */
+class PrivateFrameFetcher(
+    private val frame: PrivateVideoFrame,
+    private val options: Options,
+    private val files: PrivateFiles,
+    private val media: PrivateMedia,
+) : Fetcher {
+    override suspend fun fetch(): FetchResult {
+        val entry = files.byId(frame.id)?.takeIf { it.complete } ?: throw IOException("Not in private storage")
+        val jpeg = media.frame(entry)
+        return SourceResult(
+            source = ImageSource(okio.Buffer().write(jpeg), options.context),
+            mimeType = "image/jpeg",
+            dataSource = DataSource.DISK,
+        )
+    }
+
+    class Factory(private val files: PrivateFiles, private val media: PrivateMedia) : Fetcher.Factory<PrivateVideoFrame> {
+        override fun create(data: PrivateVideoFrame, options: Options, imageLoader: ImageLoader): Fetcher =
+            PrivateFrameFetcher(data, options, files, media)
+    }
+
+    /** Decoded bitmaps are kept in memory only. */
+    class Key : Keyer<PrivateVideoFrame> {
+        override fun key(data: PrivateVideoFrame, options: Options): String = "private-frame:${data.id}"
+    }
+}

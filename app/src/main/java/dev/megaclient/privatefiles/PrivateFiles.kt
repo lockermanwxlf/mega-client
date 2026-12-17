@@ -32,6 +32,13 @@ data class PrivateEntry(
     val path: String,
     val added: Long,
     val complete: Boolean = false,
+    /**
+     * A photo's or video's size as shown (turned upright), measured once it's stored, and a
+     * video's length in milliseconds. 0 until measured; -1 if it couldn't be.
+     */
+    val width: Int = 0,
+    val height: Int = 0,
+    val duration: Long = 0,
 )
 
 /**
@@ -125,6 +132,14 @@ class PrivateFiles(private val base: File, session: SessionManager, private val 
 
     private fun dataFile(id: String): File = File(folder(), "$id.mcs")
 
+    /** A video's first frame, encrypted, shown as its preview. */
+    internal fun frameFile(id: String): File = File(folder(), "$id.frame")
+
+    /** Records what [PrivateMedia] measured of [id]. */
+    internal fun setMeasured(id: String, width: Int, height: Int, duration: Long) = update { list ->
+        list.map { if (it.id == id) it.copy(width = width, height = height, duration = duration) else it }
+    }
+
     /** Where [id] is written while it downloads. */
     internal fun sinkFile(id: String): File = File(File(folder(), SINK_FOLDER), id)
 
@@ -180,6 +195,7 @@ class PrivateFiles(private val base: File, session: SessionManager, private val 
             runCatching { dataFile(id).delete() }
             runCatching { sinkFile(id).delete() }
             runCatching { partialFile(id).delete() }
+            runCatching { frameFile(id).delete() }
         }
     }
 

@@ -20,13 +20,13 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import dev.megaclient.privatefiles.PrivateImage
+import dev.megaclient.privatefiles.PrivateVideoFrame
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
@@ -64,7 +64,6 @@ import dev.megaclient.ui.common.FileListIcon
 import dev.megaclient.ui.common.FileListRow
 import dev.megaclient.ui.common.MediaTile
 import dev.megaclient.ui.common.SelectionTopBar
-import dev.megaclient.ui.common.rememberThumbnail
 import dev.megaclient.ui.common.sizeAndDate
 
 /** A row in the private files list: a subfolder, or a file. */
@@ -82,7 +81,7 @@ private sealed interface Row {
     }
 }
 
-/** A folder with photos or videos, shown in the gallery by [cover]: its newest photo, else its newest video. */
+/** A folder with photos or videos, shown in the gallery by [cover]: its newest one. */
 private data class Album(val path: String, val name: String, val cover: PrivateEntry, val newest: Long) {
     val key get() = "album:$path"
 }
@@ -208,7 +207,7 @@ fun PrivateFilesScreen(
                 )
                 rows.isEmpty() -> Message("This folder is empty")
                 gallery && album && albumFiles.isEmpty() -> Message("No photos or videos here")
-                gallery && album -> PhotoGrid(
+                gallery && album -> Timeline(
                     graph = graph,
                     files = albumFiles,
                     selected = selected,
@@ -252,7 +251,7 @@ fun PrivateFilesScreen(
     }
 }
 
-/** The gallery's albums: a rounded cover (the newest photo or video) over the folder's name. */
+/** The gallery's albums: a rounded cover (the newest photo, or a video's first frame) over the folder's name. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AlbumGrid(
@@ -303,61 +302,14 @@ private fun AlbumGrid(
     }
 }
 
-/** An album's photos and videos, newest first, in square tiles. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun PhotoGrid(
-    graph: AppGraph,
-    files: List<PrivateEntry>,
-    selected: Set<String>,
-    onClick: (PrivateEntry) -> Unit,
-    onLongClick: (PrivateEntry) -> Unit,
-) {
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(104.dp),
-        modifier = Modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        items(files, key = { it.id }) { entry ->
-            val isSelected = entry.id in selected
-            Box(
-                Modifier
-                    .aspectRatio(1f)
-                    .combinedClickable(onClick = { onClick(entry) }, onLongClick = { onLongClick(entry) }),
-            ) {
-                GalleryThumbnail(graph, entry)
-                if (FileKind.of(entry.name) == FileKind.VIDEO) {
-                    Icon(
-                        Icons.Default.PlayCircle,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.align(Alignment.Center).size(32.dp),
-                    )
-                }
-                if (isSelected) {
-                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)))
-                    Icon(
-                        Icons.Default.CheckCircle,
-                        contentDescription = "Selected",
-                        tint = Color.White,
-                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp).size(24.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
 /**
- * A photo is drawn from its private copy, so it shows offline and needs nothing from MEGA. A
- * video uses the thumbnail MEGA keeps for it (cached encrypted), or its icon without one.
+ * Drawn from the private copy, so it shows offline and needs nothing from MEGA: a photo itself,
+ * a video's first frame.
  */
 @Composable
-private fun GalleryThumbnail(graph: AppGraph, entry: PrivateEntry) {
+internal fun GalleryThumbnail(graph: AppGraph, entry: PrivateEntry) {
     val photo = FileKind.of(entry.name) == FileKind.IMAGE
-    val thumbnail = if (photo) null else rememberThumbnail(entry.handle, hasThumbnail = true, graph.thumbnails)
-    MediaTile(entry.name, if (photo) PrivateImage(entry.id) else thumbnail)
+    MediaTile(entry.name, if (photo) PrivateImage(entry.id) else PrivateVideoFrame(entry.id))
 }
 
 @Composable
@@ -401,8 +353,7 @@ private fun albumsIn(entries: List<PrivateEntry>, path: String): List<Album> {
         .filter { it.complete && (it.path == path || it.path.startsWith(prefix)) && FileKind.of(it.name) in GALLERY_KINDS }
         .groupBy { it.path }
         .map { (folder, files) ->
-            // A photo always has a cover image; a video may not (it uses MEGA's thumbnail).
-            val cover = files.filter { FileKind.of(it.name) == FileKind.IMAGE }.maxByOrNull { it.modified } ?: files.maxBy { it.modified }
+            val cover = files.maxBy { it.modified }
             Album(folder, folder.substringAfterLast('/').ifEmpty { "Private files" }, cover, files.maxOf { it.modified })
         }
         .sortedByDescending { it.newest }

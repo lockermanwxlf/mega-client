@@ -340,7 +340,7 @@ private fun rowsIn(entries: List<PrivateEntry>, path: String): List<Row> {
         }
     }
     return folders.entries.sortedBy { it.key.lowercase() }.map { Row.Folder(it.key, prefix + it.key, it.value) } +
-        files.sortedBy { it.name.lowercase() }
+        files.sortedWith(compareBy(fileOrder(gallery = false)) { it.entry })
 }
 
 /**
@@ -359,14 +359,26 @@ private fun albumsIn(entries: List<PrivateEntry>, path: String): List<Album> {
         .sortedByDescending { it.newest }
 }
 
-/** The photos and videos directly in [path], newest first. */
+/** The photos and videos directly in [path], in the gallery's order. */
 private fun albumFiles(entries: List<PrivateEntry>, path: String): List<PrivateEntry> =
-    entries.filter { it.complete && it.path == path && FileKind.of(it.name) in GALLERY_KINDS }.sortedByDescending { it.modified }
+    entries.filter { it.complete && it.path == path && FileKind.of(it.name) in GALLERY_KINDS }.sortedWith(fileOrder(gallery = true))
 
 private val GALLERY_KINDS = setOf(FileKind.IMAGE, FileKind.VIDEO)
 
-/** The private entries next to [entry] (same folder) of the same broad kind, by name: a viewer's playlist. */
-fun siblingsOf(entries: List<PrivateEntry>, entry: PrivateEntry, kinds: Set<FileKind>): List<PrivateEntry> =
-    entries.filter { it.complete && it.path == entry.path && FileKind.of(it.name) in kinds }.sortedBy { it.name.lowercase() }
+/**
+ * The order files in a folder are shown in: newest first in the gallery, by name in the list.
+ * Viewers swipe through a folder in this same order.
+ */
+private fun fileOrder(gallery: Boolean): Comparator<PrivateEntry> =
+    if (gallery) compareByDescending { it.modified } else compareBy { it.name.lowercase() }
+
+/**
+ * A viewer's playlist: the private entries in [entry]'s folder of the given [kinds], in the order
+ * the folder is shown in (gallery or list, from the setting), so swiping goes down the screen.
+ */
+fun privatePlaylist(graph: AppGraph, entry: PrivateEntry, kinds: Set<FileKind>): List<PrivateEntry> =
+    graph.privateFiles.entries.value
+        .filter { it.complete && it.path == entry.path && FileKind.of(it.name) in kinds }
+        .sortedWith(fileOrder(graph.settings.privateGallery.value))
 
 private val KeySetSaver = Saver<Set<String>, ArrayList<String>>(save = { ArrayList(it) }, restore = { it.toSet() })

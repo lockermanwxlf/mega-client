@@ -203,7 +203,7 @@ fun DriveScreen(
                                 toggle(row)
                                 return@NodeList
                             }
-                            openNode.open(row.handle, row.kind, state.folderHandle ?: return@NodeList)
+                            openNode.open(row.handle, row.kind, state.folderHandle ?: return@NodeList, shown = null)
                         },
                     )
                 }

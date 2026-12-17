@@ -64,7 +64,8 @@ import dev.megaclient.session.SessionState
 import dev.megaclient.ui.drive.DriveScreen
 import dev.megaclient.ui.drive.DriveViewModel
 import dev.megaclient.ui.file.FileScreen
-import dev.megaclient.ui.image.ImageScreen
+import dev.megaclient.ui.viewer.ViewerScreen
+import dev.megaclient.ui.viewer.ViewerViewModel
 import dev.megaclient.ui.login.LoginScreen
 import dev.megaclient.ui.lock.LockScreen
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -170,7 +171,8 @@ private object Routes {
     /** A folder opened from any tab; it stays in that tab's back stack. */
     const val FOLDER = "folder/{handle}"
     const val PLAYER = "player/{handle}/{parent}"
-    const val IMAGE = "image/{handle}"
+    /** Photos and videos, swiping through the folder. */
+    const val MEDIA = "media/{handle}?video={video}&list={list}"
     const val SETTINGS = "settings"
 
     /** A file that isn't media: its text, or an icon for its type. */
@@ -179,20 +181,20 @@ private object Routes {
 
     /** Private storage: a folder of it, and its files in the app's viewers. */
     const val PRIVATE = "private?path={path}&album={album}"
-    const val PRIVATE_IMAGE = "private-image/{id}"
+    const val PRIVATE_MEDIA = "private-media/{id}"
     const val PRIVATE_PLAYER = "private-player/{id}"
     const val PRIVATE_FILE = "private-file/{id}"
     fun private(path: String, album: Boolean = false) = "private?path=${android.net.Uri.encode(path)}&album=$album"
-    fun privateImage(id: String) = "private-image/$id"
+    fun privateMedia(id: String) = "private-media/$id"
     fun privatePlayer(id: String) = "private-player/$id"
     fun privateFile(id: String) = "private-file/$id"
 
     fun folder(handle: Long) = "folder/$handle"
     fun player(handle: Long, parent: Long) = "player/$handle/$parent"
-    fun image(handle: Long) = "image/$handle"
+    fun media(handle: Long, video: Boolean, list: String?) = "media/$handle?video=$video" + (list?.let { "&list=$it" } ?: "")
 
     /** Screens drawn full-screen, without the navigation bar or rail. */
-    val fullScreen = setOf(LOGIN, PLAYER, IMAGE, SETTINGS, PRIVATE_IMAGE, PRIVATE_PLAYER)
+    val fullScreen = setOf(LOGIN, PLAYER, MEDIA, SETTINGS, PRIVATE_MEDIA, PRIVATE_PLAYER)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -253,12 +255,13 @@ private fun AppNavigation(graph: AppGraph) {
 private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, onSignOut: () -> Unit) {
     val openFolder: (Long) -> Unit = { nav.navigate(Routes.folder(it)) }
     // How anything in the drive opens, wherever it's tapped.
-    val openNode = dev.megaclient.ui.common.NodeOpener { handle, kind, parent ->
+    val openNode = dev.megaclient.ui.common.NodeOpener { handle, kind, parent, shown ->
         nav.navigate(
             when (kind) {
                 dev.megaclient.sdk.FileKind.FOLDER -> Routes.folder(handle)
-                dev.megaclient.sdk.FileKind.VIDEO, dev.megaclient.sdk.FileKind.AUDIO -> Routes.player(handle, parent)
-                dev.megaclient.sdk.FileKind.IMAGE -> Routes.image(handle)
+                dev.megaclient.sdk.FileKind.AUDIO -> Routes.player(handle, parent)
+                dev.megaclient.sdk.FileKind.IMAGE, dev.megaclient.sdk.FileKind.VIDEO ->
+                    Routes.media(handle, video = kind == dev.megaclient.sdk.FileKind.VIDEO, list = shown?.let(graph.viewerLists::put))
                 else -> Routes.file(handle)
             },
         )
@@ -292,8 +295,8 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
 
     val openPrivate: (dev.megaclient.privatefiles.PrivateEntry) -> Unit = { entry ->
         val route = when (dev.megaclient.sdk.FileKind.of(entry.name)) {
-            dev.megaclient.sdk.FileKind.IMAGE -> Routes.privateImage(entry.id)
-            dev.megaclient.sdk.FileKind.VIDEO, dev.megaclient.sdk.FileKind.AUDIO -> Routes.privatePlayer(entry.id)
+            dev.megaclient.sdk.FileKind.IMAGE, dev.megaclient.sdk.FileKind.VIDEO -> Routes.privateMedia(entry.id)
+            dev.megaclient.sdk.FileKind.AUDIO -> Routes.privatePlayer(entry.id)
             else -> Routes.privateFile(entry.id)
         }
         nav.navigate(route)
@@ -368,8 +371,21 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
         composable(Routes.FILE, arguments = listOf(navArgument("handle") { type = NavType.LongType })) { entry ->
             FileScreen(graph, entry.arguments!!.getLong("handle"), onBack = { nav.popBackStack() }, onOpenFolder = showInDrive)
         }
-        composable(Routes.IMAGE, arguments = listOf(navArgument("handle") { type = NavType.LongType })) { entry ->
-            ImageScreen(graph, entry.arguments!!.getLong("handle"), onBack = { nav.popBackStack() }, onOpenFolder = showInDrive)
+        composable(
+            Routes.MEDIA,
+            arguments = listOf(
+                navArgument("handle") { type = NavType.LongType },
+                navArgument("video") { type = NavType.BoolType; defaultValue = false },
+                navArgument("list") { type = NavType.StringType; nullable = true; defaultValue = null },
+            ),
+        ) { entry ->
+            val handle = entry.arguments!!.getLong("handle")
+            val kind = if (entry.arguments!!.getBoolean("video")) dev.megaclient.sdk.FileKind.VIDEO else dev.megaclient.sdk.FileKind.IMAGE
+            val app = (LocalContext.current.applicationContext as MegaClientApp)
+            val vm: ViewerViewModel = viewModel(factory = viewModelFactory {
+                initializer { ViewerViewModel(app, graph, handle, kind, privateId = null, listId = entry.arguments?.getString("list")) }
+            })
+            ViewerScreen(graph, vm, onBack = { nav.popBackStack() }, onOpenFolder = showInDrive)
         }
         composable(
             Routes.PRIVATE,
@@ -388,10 +404,16 @@ private fun AppNavHost(graph: AppGraph, nav: NavHostController, start: String, o
                 onOpenAlbum = { nav.navigate(Routes.private(it, album = true)) },
             )
         }
-        composable(Routes.PRIVATE_IMAGE, arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
+        composable(Routes.PRIVATE_MEDIA, arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
             val id = entry.arguments!!.getString("id")!!
-            val handle = graph.privateFiles.byId(id)?.handle ?: 0L
-            ImageScreen(graph, handle, onBack = { nav.popBackStack() }, onOpenFolder = showInDrive, privateId = id)
+            val stored = graph.privateFiles.byId(id)
+            val app = (LocalContext.current.applicationContext as MegaClientApp)
+            val vm: ViewerViewModel = viewModel(factory = viewModelFactory {
+                initializer {
+                    ViewerViewModel(app, graph, stored?.handle ?: 0L, dev.megaclient.sdk.FileKind.of(stored?.name ?: ""), privateId = id, listId = null)
+                }
+            })
+            ViewerScreen(graph, vm, onBack = { nav.popBackStack() }, onOpenFolder = showInDrive)
         }
         composable(Routes.PRIVATE_FILE, arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
             val id = entry.arguments!!.getString("id")!!

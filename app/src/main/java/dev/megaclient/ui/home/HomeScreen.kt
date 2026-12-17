@@ -100,7 +100,7 @@ fun HomeScreen(
     val download = rememberDownloader(graph)
 
     val openNode = LocalOpenNode.current
-    fun open(bucket: RecentBucket, file: NodeRow) = openNode.open(file.handle, file.kind, bucket.parent)
+    fun open(bucket: RecentBucket, file: NodeRow) = openNode.open(file.handle, file.kind, bucket.parent, shown = bucket.files)
 
     val buckets = if (mediaOnly) state.buckets.filter { it.isMedia } else state.buckets
 

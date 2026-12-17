@@ -25,7 +25,8 @@ import nz.mega.sdk.MegaSearchFilter
 import nz.mega.sdk.MegaSearchPage
 
 /**
- * Plays the tapped item straight away, then fills in the rest of the folder's queue. Every item is
+ * Audio: plays the tapped track straight away, then fills in the rest of the folder's queue. (Videos
+ * open in the media viewer with photos.) Every item is
  * a `mega://<handle>` URI read through [MegaStreamDataSource], so nothing is looked up for an item
  * until the player opens it, and queue size never delays playback.
  */
@@ -94,7 +95,7 @@ class PlayerViewModel(
             _error.value = "This file is no longer in private storage"
             return
         }
-        val queue = dev.megaclient.ui.privatefiles.siblingsOf(graph.privateFiles.entries.value, entry, setOf(FileKind.VIDEO, FileKind.AUDIO))
+        val queue = dev.megaclient.ui.privatefiles.privatePlaylist(graph, entry, setOf(FileKind.AUDIO))
             .ifEmpty { listOf(entry) }
         val items = queue.map {
             MediaItem.Builder()
@@ -119,8 +120,8 @@ class PlayerViewModel(
 
     private suspend fun buildQueue(kind: FileKind) {
         val category = when (kind) {
-            FileKind.AUDIO -> MegaApiJava.FILE_TYPE_AUDIO
-            else -> MegaApiJava.FILE_TYPE_VIDEO
+            FileKind.VIDEO -> MegaApiJava.FILE_TYPE_VIDEO
+            else -> MegaApiJava.FILE_TYPE_AUDIO
         }
         val siblings = runCatching {
             graph.sdk.read {

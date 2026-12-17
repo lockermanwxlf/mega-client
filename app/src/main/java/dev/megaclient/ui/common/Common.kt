@@ -137,11 +137,15 @@ fun viewerSaveLabel(privateId: String?) = if (privateId != null) "Save to phone 
 
 /** Opens a node from the drive in its viewer (a folder in the drive); provided by the navigation host. */
 fun interface NodeOpener {
-    /** [parent] is the folder it's in, which a video or song plays through. */
-    fun open(handle: Long, kind: dev.megaclient.sdk.FileKind, parent: Long)
+    /**
+     * [parent] is the folder it's in, which a song plays through. [shown] is the list it was
+     * tapped in, in the order shown, where that isn't the folder in the drive's order: the viewer
+     * swipes through its photos and videos.
+     */
+    fun open(handle: Long, kind: dev.megaclient.sdk.FileKind, parent: Long, shown: List<dev.megaclient.sdk.NodeRow>?)
 }
 
-val LocalOpenNode = androidx.compose.runtime.staticCompositionLocalOf<NodeOpener> { NodeOpener { _, _, _ -> } }
+val LocalOpenNode = androidx.compose.runtime.staticCompositionLocalOf<NodeOpener> { NodeOpener { _, _, _, _ -> } }
 
 /** Opens the private files screen; provided by the navigation host. */
 val LocalOpenPrivateFiles = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { {} }
@@ -178,4 +182,13 @@ fun AppOverflowMenu(graph: AppGraph, onOpenSettings: () -> Unit, onSignOut: () -
             })
         }
     }
+}
+
+/** "0:07", "12:03", "1:02:03". */
+fun durationText(millis: Long): String {
+    val total = (millis + 500) / 1000
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = total % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }

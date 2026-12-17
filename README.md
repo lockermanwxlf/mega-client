@@ -80,7 +80,7 @@ Also set `MEGA_CLIENT_KEYSTORE_PASSWORD`, `MEGA_CLIENT_KEY_ALIAS` (`mega-client`
 | `update` | In-app update check and install (see In-app updates above). |
 | `transfers` | Chunked transfer engine (never uses SDK folder transfers), batch persistence and the foreground service. |
 | `mega-sdk` (module) | Builds the SDK submodule into `libmega.so` and its Java bindings. |
-| `ui` | Home (Recents), paged drive browser, Note to self, transfers screen, lazy-queue video and audio player, and image preview. A bottom bar on phones, a side rail on wide and unfolded screens. |
+| `ui` | Home (Recents), paged drive browser, Note to self, transfers screen, a media viewer that swipes through photos and videos in the order their list shows them (frame-stepping while paused), and a lazy-queue audio player. A bottom bar on phones, a side rail on wide and unfolded screens. |
 
 ## Known gaps
 

@@ -12,14 +12,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -27,7 +24,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,145 +38,21 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.megaclient.AppGraph
 import dev.megaclient.sdk.PreviewQueue
-import dev.megaclient.ui.common.rememberViewerSave
-import dev.megaclient.ui.common.viewerSaveLabel
-import dev.megaclient.ui.media.MediaDetails
-import dev.megaclient.ui.media.MediaInfoSheet
-import dev.megaclient.ui.media.MediaTopBar
-import dev.megaclient.ui.media.loadMediaDetails
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import dev.megaclient.sdk.FileKind
-import dev.megaclient.ui.privatefiles.siblingsOf
 import kotlinx.coroutines.launch
-import nz.mega.sdk.MegaApiJava
-import nz.mega.sdk.MegaSearchFilter
-import nz.mega.sdk.MegaSearchPage
-
-/** A photo in the viewer's pager. */
-private data class Photo(val handle: Long, val name: String, val privateId: String? = null)
 
 /**
- * Photos, swiping left and right through the folder's photos in the drive's sort order. Each
- * photo shows the best image it has: its thumbnail (blurred), then its preview, then the
- * original. Previews are fetched for the photos a few swipes either way; they don't count toward
- * transfer quota. The original, which does, is downloaded once into [AppGraph.originals], only
- * when the pager settles on the photo, and only if the connection's settings allow it (the HD
- * button loads it otherwise).
+ * A photo in the media viewer. It shows the best image it has: its thumbnail (blurred), then its
+ * preview, then the original. Previews don't count toward transfer quota; the original, which
+ * does, is downloaded once into [AppGraph.originals], only while [active] (the page the pager has
+ * settled on), and only if [fullQuality]. A private copy is the original, read from storage.
  */
 @Composable
-fun ImageScreen(
-    graph: AppGraph,
-    handle: Long,
-    onBack: () -> Unit,
-    onOpenFolder: (Long) -> Unit,
-    /** Set to view a photo in private storage, swiping through that folder's photos. */
-    privateId: String? = null,
-) {
-    val save = rememberViewerSave(graph)
-    var photos by remember(handle, privateId) {
-        val entry = privateId?.let(graph.privateFiles::byId)
-        mutableStateOf(
-            if (entry != null) siblingsOf(graph.privateFiles.entries.value, entry, setOf(FileKind.IMAGE)).map { Photo(it.handle, it.name, it.id) }
-            else listOf(Photo(handle, "")),
-        )
-    }
-    val pager = rememberPagerState(initialPage = photos.indexOfFirst { it.privateId == privateId && privateId != null }.coerceAtLeast(0)) { photos.size }
-    var chromeVisible by rememberSaveable { mutableStateOf(true) }
-    var showInfo by rememberSaveable { mutableStateOf(false) }
-    var details by remember { mutableStateOf<MediaDetails?>(null) }
-    // Swiping to the next photo is off while the current one is zoomed in, so a drag pans it.
-    var zoomed by remember { mutableStateOf(false) }
-    val policy by graph.mediaPolicy.collectAsStateWithLifecycle()
-    // Photos whose original the user asked for while full quality is off.
-    var requested by remember { mutableStateOf(setOf<Long>()) }
-
-    // Previews for the photos a few swipes either way.
-    val prefetchOwner = remember { Any() }
-    DisposableEffect(prefetchOwner) { onDispose { graph.previews.drop(prefetchOwner) } }
-    LaunchedEffect(photos, pager.currentPage) {
-        if (privateId != null) return@LaunchedEffect
-        val page = pager.currentPage
-        val near = (1..NEIGHBOURS).flatMap { listOf(page + it, page - it) }
-            .mapNotNull { photos.getOrNull(it)?.handle }
-        graph.previews.want(prefetchOwner, PreviewQueue.NEAR, near)
-    }
-
-    LaunchedEffect(handle) {
-        if (privateId != null) return@LaunchedEffect
-        graph.session.awaitReady()
-        val siblings = runCatching { siblingPhotos(graph, handle) }.getOrNull()
-        val index = siblings?.indexOfFirst { it.handle == handle } ?: -1
-        if (siblings != null && index >= 0) {
-            photos = siblings
-            pager.scrollToPage(index)
-        } else {
-            photos = listOf(Photo(handle, graph.sdk.read { getNodeByHandle(handle)?.name } ?: ""))
-        }
-    }
-
-    val current = photos.getOrNull(pager.currentPage) ?: photos.first()
-    LaunchedEffect(showInfo, current.handle) {
-        if (!showInfo) return@LaunchedEffect
-        details = null
-        val original = graph.originals.cached(current.handle)
-        val stored = current.privateId?.let(graph.privateFiles::byId) ?: graph.privateFiles.findByHandle(current.handle)
-        val local: (() -> java.io.InputStream)? = when {
-            stored != null -> ({ graph.privateFiles.reader(stored).stream() })
-            original != null -> ({ graph.cacheCrypto.open(original) })
-            else -> null
-        }
-        details = loadMediaDetails(graph, current.handle, local = local)
-    }
-
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        HorizontalPager(
-            state = pager,
-            key = { photos[it].handle },
-            userScrollEnabled = !zoomed,
-            beyondViewportPageCount = 1,
-            modifier = Modifier.fillMaxSize(),
-        ) { page ->
-            PhotoPage(
-                graph = graph,
-                handle = photos[page].handle,
-                privateId = photos[page].privateId,
-                // Only the photo the pager has settled on downloads its original.
-                active = pager.settledPage == page,
-                fullQuality = policy.fullQuality || photos[page].handle in requested,
-                onTap = { chromeVisible = !chromeVisible },
-                onZoomed = { if (pager.currentPage == page) zoomed = it },
-            )
-        }
-
-        MediaTopBar(
-            visible = chromeVisible,
-            title = current.name,
-            onBack = onBack,
-            onDownload = { save(current.handle, current.name, current.privateId) },
-            downloadLabel = viewerSaveLabel(current.privateId),
-            onInfo = if (privateId == null) ({ showInfo = true }) else null,
-            onFullQuality = if (privateId == null && !policy.fullQuality && current.handle !in requested &&
-                graph.originals.cached(current.handle) == null
-            ) {
-                { requested = requested + current.handle }
-            } else null,
-        )
-        if (showInfo) {
-            MediaInfoSheet(details, onDismiss = { showInfo = false }, onOpenFolder = {
-                showInfo = false
-                onOpenFolder(it)
-            })
-        }
-    }
-}
-
-@Composable
-private fun PhotoPage(
+internal fun PhotoPage(
     graph: AppGraph,
     handle: Long,
     privateId: String?,
@@ -347,22 +219,7 @@ private fun PhotoPage(
     }
 }
 
-/** The photos in [handle]'s folder, in the drive's sort order. */
-private suspend fun siblingPhotos(graph: AppGraph, handle: Long): List<Photo> {
-    val order = graph.settings.sortOrder.value.sdkOrder
-    return graph.sdk.read {
-        val parent = getNodeByHandle(handle)?.let { getParentNode(it) } ?: return@read emptyList()
-        val filter = MegaSearchFilter.createInstance().apply {
-            byLocationHandle(parent.handle)
-            byCategory(MegaApiJava.FILE_TYPE_PHOTO)
-        }
-        getChildren(filter, order, null, MegaSearchPage.createInstance(0, MAX_PHOTOS))
-            .map { Photo(it.handle, it.name ?: "") }
-    }
-}
-
 private const val MAX_DIMENSION = 4096
-private const val NEIGHBOURS = 3
 private const val DOUBLE_TAP_ZOOM = 2.5f
 private const val DOUBLE_TAP_MS = 150
-private const val MAX_PHOTOS = 5000L
+

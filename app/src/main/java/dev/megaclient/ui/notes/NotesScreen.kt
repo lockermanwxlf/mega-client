@@ -114,7 +114,7 @@ fun NotesScreen(
 
     val openNode = LocalOpenNode.current
     fun open(note: Note) {
-        openNode.open(note.handle, note.kind, state.folder ?: return)
+        openNode.open(note.handle, note.kind, state.folder ?: return, shown = null)
     }
 
     Scaffold(

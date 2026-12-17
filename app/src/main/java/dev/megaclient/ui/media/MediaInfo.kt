@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.megaclient.AppGraph
+import dev.megaclient.ui.common.durationText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -187,7 +188,7 @@ fun MediaInfoSheet(details: MediaDetails?, onDismiss: () -> Unit, onOpenFolder: 
                 val mp = if (megapixels >= 1) " · %.1f MP".format(megapixels) else ""
                 InfoRow("Dimensions", "${details.width} × ${details.height}$mp")
             }
-            details.durationSeconds?.let { InfoRow("Duration", formatDuration(it)) }
+            details.durationSeconds?.let { InfoRow("Duration", durationText(it * 1000L)) }
             InfoRow("Size", Formatter.formatFileSize(context, details.size))
             details.taken?.let { InfoRow("Taken", it) }
             details.camera?.let { InfoRow("Camera", it) }
@@ -208,11 +209,4 @@ private fun InfoRow(label: String, value: String) {
         )
         Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
     }
-}
-
-private fun formatDuration(seconds: Int): String {
-    val h = seconds / 3600
-    val m = seconds % 3600 / 60
-    val s = seconds % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
